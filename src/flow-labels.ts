@@ -7,6 +7,7 @@ const LABEL_GAPS = [8, 16, 28];
 const ANCHOR_FRACTIONS = [0.5, 0.25, 0.75];
 const MAX_LABEL_WIDTH = 200;
 const COMPACT_LABEL_WIDTH = 64;
+const SHAPE_CAPTION_WIDTH = 90;
 
 interface Segment {
   start: Point;
@@ -53,15 +54,33 @@ function collectGraph(scene: LabelScene, graph: ProcessGraph, container = graph.
   for (const group of graph.groups) if (group.bounds) scene.frames.push(group.bounds);
   for (const node of graph.nodes) {
     if (node.subGraph) collectGraph(scene, node.subGraph, node.bounds);
-    else if (node.bounds) scene.obstacles.push(node.bounds);
+    else if (node.bounds) {
+      scene.obstacles.push(node.bounds);
+      if (node.type.endsWith('Gateway') || node.type.endsWith('Event')) {
+        addShapeCaption(scene, node.bounds, node.element.name);
+      }
+    }
   }
   for (const shape of [...graph.boundaryEvents, ...graph.annotations, ...graph.dataElements]) {
     if (shape.bounds) scene.obstacles.push(shape.bounds);
+  }
+  for (const event of graph.boundaryEvents) {
+    if (event.bounds) addShapeCaption(scene, event.bounds, event.element.name);
   }
   for (const edge of [...graph.associations, ...graph.dataAssociations]) {
     for (const segment of routeSegments(edge.points)) scene.segments.push(segment);
   }
   collectFlows(scene, graph.edges, container);
+}
+
+function addShapeCaption(scene: LabelScene, bounds: Bounds, name: unknown): void {
+  if (typeof name !== 'string' || !name.trim()) return;
+  const size = estimateLabelSize(name.trim(), SHAPE_CAPTION_WIDTH);
+  scene.obstacles.push({
+    x: bounds.x + (bounds.width - size.width) / 2,
+    y: bounds.y + bounds.height,
+    ...size,
+  });
 }
 
 function estimateLabelSize(name: string, maxWidth: number): Pick<Bounds, 'width' | 'height'> {

@@ -14,6 +14,8 @@ const importCases: Array<{
   fixture: string;
   requiredIds: string[];
   flowLabels?: Record<string, string>;
+  clearEndCaption?: { flowId: string; endId: string };
+  separateLabels?: [string, string];
   diPolicy?: DiPolicy;
 }> = [
   {
@@ -21,6 +23,7 @@ const importCases: Array<{
     fixture: 'single-process.bpmn',
     requiredIds: ['Start', 'Review', 'Decision', 'Flow_Loop', 'End'],
     flowLabels: { Flow_3: 'yes', Flow_4: 'no' },
+    clearEndCaption: { flowId: 'Flow_Loop', endId: 'End' },
   },
   {
     name: 'a pool with lanes',
@@ -49,6 +52,21 @@ const importCases: Array<{
     fixture: 'subprocess.bpmn',
     requiredIds: ['SP1', 'SubStart', 'SubTask', 'SubEnd', 'SubFlow1', 'SubFlow2'],
     flowLabels: { SubFlow1: 'Review' },
+  },
+  {
+    name: 'a purchase approval with a cross-lane return',
+    fixture: 'order-approval-loop.bpmn',
+    requiredIds: ['Lane_Buyer', 'Lane_Requester', 'ReviseOrder', 'Order_Resubmit', 'OrderReleased'],
+    flowLabels: { Order_Accept: 'Approved', Order_SendBack: 'Changes needed', Order_Resubmit: 'Resubmit' },
+    clearEndCaption: { flowId: 'Order_Resubmit', endId: 'OrderReleased' },
+    separateLabels: ['Order_SendBack', 'CheckTerms'],
+  },
+  {
+    name: 'an incident with a return inside its subprocess',
+    fixture: 'incident-subprocess-loop.bpmn',
+    requiredIds: ['ResolveIncident', 'CollectLogs', 'Incident_Reassess', 'Mitigated', 'IncidentClosed'],
+    flowLabels: { Incident_Enough: 'Sufficient', Incident_Missing: 'Need more logs' },
+    clearEndCaption: { flowId: 'Incident_Reassess', endId: 'Mitigated' },
   },
   {
     name: 'a boundary event and its exception flow',
@@ -87,10 +105,11 @@ describe('bpmn-js interoperability', () => {
   });
 
   describe.each(directions)('%s layout', (direction) => {
-    it.each(importCases)('imports $name without warnings', async ({ fixture, requiredIds, diPolicy, flowLabels = {} }) => {
+    it.each(importCases)('imports $name without warnings', async (testCase) => {
+      const { fixture, requiredIds, diPolicy, flowLabels = {}, clearEndCaption, separateLabels } = testCase;
       const input = await readFile(join(fixtures, fixture), 'utf8');
       const { xml, metrics } = await layoutBpmn(input, { direction, diPolicy });
-      const imported = await page.evaluate(async ({ bpmnXml, flowIds }) => {
+      const imported = await page.evaluate(async ({ bpmnXml, flowIds, clearEndCaption, separateLabels }) => {
         const Viewer = (window as any).BpmnJS;
         const viewer = new Viewer({ container: '#canvas' });
         try {
@@ -106,21 +125,44 @@ describe('bpmn-js interoperability', () => {
               atDiPosition: !!bounds && shape?.x === Math.round(bounds.x) && shape?.y === Math.round(bounds.y),
             };
           });
+          let captionClear: boolean | undefined;
+          if (clearEndCaption) {
+            const { flowId, endId } = clearEndCaption;
+            const { x, y, width, height } = registry.get(`${endId}_label`);
+            const points: Array<{ x: number; y: number }> = registry.get(flowId).waypoints;
+            const overlaps = (start: number, end: number, min: number, max: number) =>
+              Math.max(Math.min(start, end), min) < Math.min(Math.max(start, end), max);
+            captionClear = points.slice(1).every((end, index) => {
+              const start = points[index];
+              if (start.y === end.y) return start.y <= y || start.y >= y + height || !overlaps(start.x, end.x, x, x + width);
+              return start.x <= x || start.x >= x + width || !overlaps(start.y, end.y, y, y + height);
+            });
+          }
+          let labelsClear: boolean | undefined;
+          if (separateLabels) {
+            const [first, second] = separateLabels.map((id) => registry.get(`${id}_label`));
+            labelsClear = first.x + first.width <= second.x || second.x + second.width <= first.x
+              || first.y + first.height <= second.y || second.y + second.height <= first.y;
+          }
           return {
             warnings: warnings.map((warning: { message: string }) => warning.message),
             ids: elements.map((element) => element.id),
             labels,
+            captionClear,
+            labelsClear,
           };
         } finally {
           viewer.destroy();
         }
-      }, { bpmnXml: xml, flowIds: Object.keys(flowLabels) });
+      }, { bpmnXml: xml, flowIds: Object.keys(flowLabels), clearEndCaption, separateLabels });
 
       expect(imported.warnings).toEqual([]);
       expect(imported.ids).toEqual(expect.arrayContaining(requiredIds));
       expect(imported.ids.length).toBeGreaterThanOrEqual(metrics.shapeCount + metrics.edgeCount);
       expect(imported.labels).toEqual(Object.entries(flowLabels)
         .map(([id, text]) => ({ id, text, atDiPosition: true })));
+      if (clearEndCaption) expect(imported.captionClear).toBe(true);
+      if (separateLabels) expect(imported.labelsClear).toBe(true);
     });
   });
 });

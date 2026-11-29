@@ -7,7 +7,7 @@
       <bpmn:startEvent id="SubStart" name="Begin" />
       <bpmn:task id="SubTask" name="Work" />
       <bpmn:endEvent id="SubEnd" name="Done" />
-      <bpmn:sequenceFlow id="SubFlow1" sourceRef="SubStart" targetRef="SubTask" />
+      <bpmn:sequenceFlow id="SubFlow1" name="Review" sourceRef="SubStart" targetRef="SubTask" />
       <bpmn:sequenceFlow id="SubFlow2" sourceRef="SubTask" targetRef="SubEnd" />
     </bpmn:subProcess>
     <bpmn:endEvent id="End_SP" name="End" />

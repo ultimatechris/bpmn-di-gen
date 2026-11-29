@@ -7,6 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Generate explicit label bounds for named sequence and message flows in both
+  layout directions. Preserve saved label bounds in `complete` mode or when
+  retaining a pinned route, and report flows with no clear label position.
+- Show npm downloads over the last 18 months in the README.
+
+### Fixed
+
+- Route returns from lower branches beside the branch so they stay clear of
+  downstream events, and attach sequence flows to the gateway outline.
+- Keep generated flow labels clear of nearby event and gateway captions.
+
+## [0.1.2] - 2026-11-27
+
+### Added
+
+- Link to the 1.0 roadmap and security policy from the package README.
+
 ### Fixed
 
 - Keep `cancelActivity` on the BPMN boundary event to avoid an unknown-attribute

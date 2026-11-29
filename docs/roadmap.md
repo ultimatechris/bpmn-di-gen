@@ -1,6 +1,6 @@
 # bpmn-di-gen roadmap to 1.0
 
-Version 0.1.1 generates Diagram Interchange (DI) for BPMN 2.0 files and can complete
+bpmn-di-gen generates Diagram Interchange (DI) for BPMN 2.0 files and can complete
 or repair existing layouts. The goal for 1.0 is a stable Node.js API and CLI that
 produce readable diagrams and preserve the process model for a documented set of
 BPMN constructs. The [support matrix](support-matrix.md) describes current coverage.
@@ -22,16 +22,12 @@ compatible layout, CLI, or security fix that benefits npm users.
 
 ## 0.2.0 readable flow labels
 
-Generate `BPMNLabel` bounds for named sequence and message flows. Start with
-gateway branches so readers can see which condition belongs to each path.
-
-- Place labels near their own flow and test clearance from task shapes and other
-  labels on representative diagrams. Report cases where the available space
-  prevents useful placement.
-- Preserve valid saved label bounds in `complete` mode. In `repair` mode, place
-  labels for rerouted flows against the new waypoints.
-- Verify that labels import and render in both directions. Use the same named
-  flow fixtures to check that repeated runs place labels consistently.
+Named sequence and message flows receive `BPMNLabel` bounds. The
+[flow label tests](../test/flow-labels.test.ts) check clearance, repeatable
+placement, and diagnostics for crowded routes in both layout directions.
+`complete` preserves valid saved bounds, and `repair` repositions labels for
+rerouted flows. The [browser import tests](../test/interoperability.test.ts)
+verify rendered label text and position.
 
 ## 0.3.0 CLI for automated workflows
 

@@ -62,11 +62,12 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
       ...extra,
     }));
   };
-  const addEdge = (element: any, points: Point[]): void => {
+  const addEdge = (element: any, points: Point[], labelBounds?: Bounds): void => {
     planeElements.push(moddle.create('bpmndi:BPMNEdge', {
       id: uniqueId(`${element.id}_di`, used),
       bpmnElement: element,
       waypoint: points.map((point) => waypoint(moddle, point)),
+      ...(labelBounds && { label: moddle.create('bpmndi:BPMNLabel', { bounds: dcBounds(moddle, labelBounds) }) }),
     }));
   };
 
@@ -87,7 +88,7 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
       if (be.bounds) addShape(be.element, be.bounds);
     }
     for (const edge of graph.edges) {
-      if (edge.points) addEdge(edge.element, edge.points);
+      if (edge.points) addEdge(edge.element, edge.points, edge.labelBounds);
     }
     for (const ann of graph.annotations) {
       if (ann.bounds) addShape(ann.element, ann.bounds);
@@ -114,7 +115,7 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
       emitGraph(graph, isHorizontal);
     }
     for (const edge of model.messageEdges) {
-      if (edge.points) addEdge(edge.element, edge.points);
+      if (edge.points) addEdge(edge.element, edge.points, edge.labelBounds);
     }
     for (const participant of model.blackBoxParticipants) {
       if (participant.bounds) addShape(participant.element, participant.bounds, { isHorizontal });

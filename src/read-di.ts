@@ -1,9 +1,15 @@
+import { validBounds } from './geometry.js';
 import type { Bounds, Point } from './types.js';
 
 export interface ExistingDiElement {
   bounds?: Bounds;
   isExpanded?: boolean;
   points?: Point[];
+  labelBounds?: Bounds;
+}
+
+function copyBounds(bounds: Bounds): Bounds {
+  return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
 }
 
 export function readExistingDi(definitions: any): Map<string, ExistingDiElement> {
@@ -13,20 +19,16 @@ export function readExistingDi(definitions: any): Map<string, ExistingDiElement>
       const elementId = element.bpmnElement?.id;
       if (!elementId) continue;
       if (element.$type === 'bpmndi:BPMNShape') {
-        const b = element.bounds;
         const shape: ExistingDiElement = {};
         if (typeof element.isExpanded === 'boolean') shape.isExpanded = element.isExpanded;
-        if (b && b.width > 0 && b.height > 0
-          && Number.isFinite(b.x) && Number.isFinite(b.y)
-          && Number.isFinite(b.width) && Number.isFinite(b.height)) {
-          shape.bounds = { x: b.x, y: b.y, width: b.width, height: b.height };
-        }
+        if (validBounds(element.bounds)) shape.bounds = copyBounds(element.bounds);
         if (shape.bounds || shape.isExpanded !== undefined) result.set(elementId, shape);
       } else if (element.$type === 'bpmndi:BPMNEdge') {
         const points: Point[] = (element.waypoint ?? []).map((wp: any) => ({ x: wp.x, y: wp.y }));
-        if (points.length >= 2 && points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))) {
-          result.set(elementId, { points });
-        }
+        const edge: ExistingDiElement = {};
+        if (points.length >= 2 && points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))) edge.points = points;
+        if (validBounds(element.label?.bounds)) edge.labelBounds = copyBounds(element.label.bounds);
+        if (edge.points || edge.labelBounds) result.set(elementId, { ...result.get(elementId), ...edge });
       }
     }
   }

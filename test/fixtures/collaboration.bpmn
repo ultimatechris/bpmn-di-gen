@@ -6,10 +6,10 @@
     <bpmn:participant id="Participant_Customer" name="Customer" />
     <bpmn:participant id="Participant_Shop" name="Shop" processRef="Process_Shop" />
     <bpmn:participant id="Participant_Supplier" name="Supplier" processRef="Process_Supplier" />
-    <bpmn:messageFlow id="MF_Order" sourceRef="Participant_Customer" targetRef="Start_Shop" />
-    <bpmn:messageFlow id="MF_Confirm" sourceRef="End_Shop" targetRef="Participant_Customer" />
-    <bpmn:messageFlow id="MF_Request" sourceRef="Task_Order" targetRef="Start_Supplier" />
-    <bpmn:messageFlow id="MF_Delivery" sourceRef="End_Supplier" targetRef="Task_Receive" />
+    <bpmn:messageFlow id="MF_Order" name="Submit order" sourceRef="Participant_Customer" targetRef="Start_Shop" />
+    <bpmn:messageFlow id="MF_Confirm" name="Confirm order" sourceRef="End_Shop" targetRef="Participant_Customer" />
+    <bpmn:messageFlow id="MF_Request" name="Request stock" sourceRef="Task_Order" targetRef="Start_Supplier" />
+    <bpmn:messageFlow id="MF_Delivery" name="Delivery notice" sourceRef="End_Supplier" targetRef="Task_Receive" />
   </bpmn:collaboration>
   <bpmn:process id="Process_Shop" isExecutable="false">
     <bpmn:startEvent id="Start_Shop" name="Order received" />

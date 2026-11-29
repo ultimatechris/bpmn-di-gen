@@ -1,4 +1,8 @@
-import type { LayoutBoundaryEvent, LayoutModel, LayoutLane, LayoutNode, LayoutParticipant, ProcessGraph } from './model.js';
+import { contains, expanded, overlaps } from './geometry.js';
+import type {
+  LayoutAssociation, LayoutBoundaryEvent, LayoutDataAssociation, LayoutEdge, LayoutLane,
+  LayoutModel, LayoutNode, LayoutParticipant, ProcessGraph,
+} from './model.js';
 import type { Bounds, LayoutOptions, Point } from './types.js';
 import { assignEdgePorts, outsideStub } from './ports.js';
 import { assignRanks } from './rank.js';
@@ -214,22 +218,8 @@ function centerX(bounds: Bounds): number {
   return bounds.x + bounds.width / 2;
 }
 
-function overlaps(a: Bounds, b: Bounds): boolean {
-  return a.x < b.x + b.width && b.x < a.x + a.width
-    && a.y < b.y + b.height && b.y < a.y + a.height;
-}
-
 function deduplicate(points: Point[]): Point[] {
   return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
-}
-
-function expanded(bounds: Bounds, clearance: number): Bounds {
-  return {
-    x: bounds.x - clearance,
-    y: bounds.y - clearance,
-    width: bounds.width + clearance * 2,
-    height: bounds.height + clearance * 2,
-  };
 }
 
 function addOccupiedSegments(edgeId: string, points: Point[], occupied: OccupiedSegment[]): void {
@@ -737,10 +727,7 @@ function separateRestoredNodes(
     if (area) {
       const vertical = horizontalAlternatives(transposeBounds(bounds), obstacles.map(transposeBounds), spacing.nodeGap)
         .map(transposeBounds);
-      position = [after, before, ...vertical].find((candidate) => (
-        candidate.x >= area.x && candidate.x + candidate.width <= area.x + area.width
-        && candidate.y >= area.y && candidate.y + candidate.height <= area.y + area.height
-      )) ?? after;
+      position = [after, before, ...vertical].find((candidate) => contains(area, candidate)) ?? after;
     }
     node.bounds = position;
     if (node.subGraph) shiftGraphDeep(node.subGraph, position.x - bounds.x, position.y - bounds.y, preserve);
@@ -865,13 +852,14 @@ function applyGraphDi(
   }
 }
 
-function restoreGraphEdges(graph: ProcessGraph, di: ExistingDi, preserveEdge: (id: string) => boolean): void {
-  for (const edge of [...graph.edges, ...graph.associations, ...graph.dataAssociations]) {
-    const entry = di.get(edge.id);
-    if (entry?.points && preserveEdge(edge.id)) edge.points = entry.points;
-  }
+type RoutedEdge = LayoutEdge | LayoutAssociation | LayoutDataAssociation;
+
+function restoreGraphEdges(graph: ProcessGraph, restore: (edge: RoutedEdge) => void): void {
+  graph.edges.forEach(restore);
+  graph.associations.forEach(restore);
+  graph.dataAssociations.forEach(restore);
   for (const node of graph.nodes) {
-    if (node.subGraph) restoreGraphEdges(node.subGraph, di, preserveEdge);
+    if (node.subGraph) restoreGraphEdges(node.subGraph, restore);
   }
 }
 
@@ -887,10 +875,13 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
     return (policy !== 'replace' || pins.has(id)) && !!di.get(id)?.bounds;
   }
 
-  function preserveEdge(id: string): boolean {
-    if (pins.has(id)) return true;
-    if (policy !== 'complete') return false;
-    return !!di.get(id)?.points;
+  function restoreEdge(edge: RoutedEdge): void {
+    const entry = di.get(edge.id);
+    if (!entry || (policy !== 'complete' && !pins.has(edge.id))) return;
+    if (entry.points) edge.points = entry.points;
+    if ('type' in edge && (policy === 'complete' || entry.points)) {
+      edge.labelBounds = entry.labelBounds;
+    }
   }
 
   const restoreEdges = policy === 'complete' || hasPins;
@@ -908,10 +899,7 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   routeMessageEdges(model, spacing);
 
   if (restoreEdges) {
-    for (const graph of model.graphs) restoreGraphEdges(graph, di, preserveEdge);
-    for (const edge of model.messageEdges) {
-      const entry = di.get(edge.id);
-      if (entry?.points && preserveEdge(edge.id)) edge.points = entry.points;
-    }
+    for (const graph of model.graphs) restoreGraphEdges(graph, restoreEdge);
+    model.messageEdges.forEach(restoreEdge);
   }
 }

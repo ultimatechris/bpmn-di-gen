@@ -35,4 +35,18 @@ describe('existing DI reader', () => {
     const di = readExistingDi(definitions);
     expect([...di.keys()]).toEqual(['Valid_Shape', 'Valid_Edge']);
   });
+
+  it('keeps valid edge waypoints when a later diagram supplies only label bounds', () => {
+    const labelBounds = { x: 12, y: 18, width: 42, height: 16 };
+    const waypoints = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+    const edge = { $type: 'bpmndi:BPMNEdge', bpmnElement: { id: 'Flow' } };
+    const definitions = {
+      diagrams: [
+        { plane: { planeElement: [{ ...edge, waypoint: waypoints }] } },
+        { plane: { planeElement: [{ ...edge, label: { bounds: labelBounds } }] } },
+      ],
+    };
+
+    expect(readExistingDi(definitions).get('Flow')).toEqual({ points: waypoints, labelBounds });
+  });
 });

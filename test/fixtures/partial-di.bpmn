@@ -9,8 +9,8 @@
     <bpmn:startEvent id="Start_Partial" name="Request received" />
     <bpmn:task id="Task_Partial" name="Review request" />
     <bpmn:endEvent id="End_Partial" name="Complete" />
-    <bpmn:sequenceFlow id="Flow_StartToTask" sourceRef="Start_Partial" targetRef="Task_Partial" />
-    <bpmn:sequenceFlow id="Flow_TaskToEnd" sourceRef="Task_Partial" targetRef="End_Partial" />
+    <bpmn:sequenceFlow id="Flow_StartToTask" name="Review" sourceRef="Start_Partial" targetRef="Task_Partial" />
+    <bpmn:sequenceFlow id="Flow_TaskToEnd" name="Complete" sourceRef="Task_Partial" targetRef="End_Partial" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="Diagram_Partial">
     <bpmndi:BPMNPlane id="Plane_Partial" bpmnElement="Process_Partial">
@@ -25,6 +25,7 @@
         <di:waypoint x="245" y="200" />
         <di:waypoint x="245" y="175" />
         <di:waypoint x="400" y="175" />
+        <bpmndi:BPMNLabel><dc:Bounds x="165" y="165" width="54" height="18" /></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>

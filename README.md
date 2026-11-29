@@ -74,10 +74,11 @@ three policies:
 | Policy | Behaviour |
 |--------|-----------|
 | `replace` | Discard all existing DI and generate a fresh layout |
-| `complete` | Keep valid existing shape positions and edge routes; generate missing DI |
-| `repair` | Keep valid existing shapes; re-route all edges |
+| `complete` | Keep valid shape positions, edge routes, and flow label bounds. Generate missing DI |
+| `repair` | Keep valid shape positions. Reroute unpinned edges and reposition their labels |
 
 `complete` and `repair` keep existing collapsed subprocesses collapsed.
+Pinning a saved flow route also keeps its valid label bounds.
 
 Specific elements can be locked to their current position regardless of policy:
 
@@ -95,6 +96,8 @@ const { xml: repairedXml } = await layoutBpmn(xml, {
 - Multiple standalone processes, with a separate diagram plane for each process
 - Pools and lanes, including nested lane sets and empty lanes
 - Collaborations: multiple pools, black-box participants, message flows
+- Explicit labels for named sequence and message flows, with a `FLOW_LABEL_UNPLACED`
+  diagnostic when there is no clear placement near the route
 - Obstacle-aware orthogonal routing with separated ports for shared node sides
 - Boundary events attached to activities, with exception-flow routing
 - Expanded subprocesses laid out recursively

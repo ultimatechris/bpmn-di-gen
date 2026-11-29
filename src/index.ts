@@ -2,6 +2,7 @@ import BpmnModdle from 'bpmn-moddle';
 import { analyzeDefinitions } from './analyze.js';
 import { writeDiagramInterchange } from './di.js';
 import { BpmnLayoutError } from './errors.js';
+import { placeFlowLabels } from './flow-labels.js';
 import { applyDiPolicy, layoutModel } from './layout.js';
 import type { ProcessGraph } from './model.js';
 import { readExistingDi, type ExistingDiElement } from './read-di.js';
@@ -144,6 +145,7 @@ export async function layoutBpmn(xml: string, options: LayoutOptions = {}): Prom
   }
   layoutModel(model, options);
   applyDiPolicy(model, existingDi, options);
+  placeFlowLabels(model);
   const resultMetrics = metrics(model);
   writeDiagramInterchange(moddle, model, options);
   const { xml: outputXml } = await moddle.toXML(definitions, { format: true, preamble: true });

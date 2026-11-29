@@ -1,6 +1,6 @@
 # Support Matrix
 
-This matrix describes the Phase 6 (current) implementation.
+This matrix describes the current implementation.
 
 | Area | Status | Notes |
 | --- | --- | --- |
@@ -31,11 +31,11 @@ This matrix describes the Phase 6 (current) implementation.
 | Black-box participants | Supported | Sized to collaboration width; stacked in declaration order |
 | Multiple pools | Supported | Stacked vertically in collaboration order |
 | Message flows | Supported | Routed between generated participant or flow-node shapes, including expanded subprocess contents |
-| Explicit label DI | Not supported | Modelers may render default labels |
+| Explicit flow label DI | Supported | Places labels for named sequence and message flows after routing. Modelers can use default label positions when no clear placement is found |
 | DI policy: replace | Supported | Default — discards existing DI and generates fresh |
-| DI policy: complete | Supported | Preserves valid existing shape positions and edge routes; generates missing DI |
-| DI policy: repair | Supported | Restores valid existing shapes; re-routes all edges |
-| Element pinning (`pins`) | Supported | Specified element IDs keep valid existing shape positions or edge routes |
+| DI policy: complete | Supported | Preserves valid saved shape positions, edge routes, and flow label bounds. Generates missing DI |
+| DI policy: repair | Supported | Preserves valid saved shape positions. Reroutes unpinned edges and repositions their labels |
+| Element pinning (`pins`) | Supported | Specified element IDs keep valid saved shape positions or edge routes and their label bounds |
 | Left-to-right layout | Supported | Default |
 | Top-to-bottom layout | Supported | Transposes partitions and direction |
 | Spacing presets | Supported | Compact, normal, spacious |
@@ -53,6 +53,7 @@ This matrix describes the Phase 6 (current) implementation.
 | `UNASSIGNED_LANE_NODE` | A flow node has no lane membership and uses the first leaf lane |
 | `AMBIGUOUS_LANE_MEMBERSHIP` | A node belongs to multiple lanes at the same depth |
 | `UNROUTABLE_MESSAGE_FLOW` | A message-flow endpoint has no generated shape |
+| `FLOW_LABEL_UNPLACED` | A named flow has no clear label position near its route |
 | `UNSUPPORTED_ELEMENT` | A preserved BPMN element is outside the current layout subset |
 | `UNRESOLVED_GROUP_MEMBERS` | A group category resolves to no flow nodes, so all graph nodes are used |
 

@@ -66,6 +66,7 @@ export interface LayoutEdge {
   sourceId: string;
   targetId: string;
   points?: Point[];
+  labelBounds?: Bounds;
   backward: boolean;
 }
 

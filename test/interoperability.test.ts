@@ -13,12 +13,14 @@ const importCases: Array<{
   name: string;
   fixture: string;
   requiredIds: string[];
+  flowLabels?: Record<string, string>;
   diPolicy?: DiPolicy;
 }> = [
   {
     name: 'a standalone process with a loop',
     fixture: 'single-process.bpmn',
     requiredIds: ['Start', 'Review', 'Decision', 'Flow_Loop', 'End'],
+    flowLabels: { Flow_3: 'yes', Flow_4: 'no' },
   },
   {
     name: 'a pool with lanes',
@@ -37,11 +39,16 @@ const importCases: Array<{
       'Participant_Customer', 'Participant_Shop', 'Participant_Supplier',
       'MF_Order', 'MF_Confirm', 'MF_Request', 'MF_Delivery',
     ],
+    flowLabels: {
+      MF_Order: 'Submit order', MF_Confirm: 'Confirm order',
+      MF_Request: 'Request stock', MF_Delivery: 'Delivery notice',
+    },
   },
   {
     name: 'an expanded subprocess with child flows',
     fixture: 'subprocess.bpmn',
     requiredIds: ['SP1', 'SubStart', 'SubTask', 'SubEnd', 'SubFlow1', 'SubFlow2'],
+    flowLabels: { SubFlow1: 'Review' },
   },
   {
     name: 'a boundary event and its exception flow',
@@ -52,12 +59,14 @@ const importCases: Array<{
     name: 'completed partial DI',
     fixture: 'partial-di.bpmn',
     requiredIds: partialDiIds,
+    flowLabels: { Flow_StartToTask: 'Review', Flow_TaskToEnd: 'Complete' },
     diPolicy: 'complete',
   },
   {
     name: 'repaired partial DI',
     fixture: 'partial-di.bpmn',
     requiredIds: partialDiIds,
+    flowLabels: { Flow_StartToTask: 'Review', Flow_TaskToEnd: 'Complete' },
     diPolicy: 'repair',
   },
 ];
@@ -78,27 +87,40 @@ describe('bpmn-js interoperability', () => {
   });
 
   describe.each(directions)('%s layout', (direction) => {
-    it.each(importCases)('imports $name without warnings', async ({ fixture, requiredIds, diPolicy }) => {
+    it.each(importCases)('imports $name without warnings', async ({ fixture, requiredIds, diPolicy, flowLabels = {} }) => {
       const input = await readFile(join(fixtures, fixture), 'utf8');
       const { xml, metrics } = await layoutBpmn(input, { direction, diPolicy });
-      const imported = await page.evaluate(async (bpmnXml) => {
+      const imported = await page.evaluate(async ({ bpmnXml, flowIds }) => {
         const Viewer = (window as any).BpmnJS;
         const viewer = new Viewer({ container: '#canvas' });
         try {
           const { warnings } = await viewer.importXML(bpmnXml);
-          const elements: Array<{ id: string }> = viewer.get('elementRegistry').getAll();
+          const registry = viewer.get('elementRegistry');
+          const elements: Array<{ id: string }> = registry.getAll();
+          const labels = flowIds.map((id) => {
+            const shape = registry.get(`${id}_label`);
+            const bounds = registry.get(id)?.di?.label?.bounds;
+            return {
+              id,
+              text: shape && registry.getGraphics(shape)?.querySelector('text')?.textContent,
+              atDiPosition: !!bounds && shape?.x === Math.round(bounds.x) && shape?.y === Math.round(bounds.y),
+            };
+          });
           return {
             warnings: warnings.map((warning: { message: string }) => warning.message),
             ids: elements.map((element) => element.id),
+            labels,
           };
         } finally {
           viewer.destroy();
         }
-      }, xml);
+      }, { bpmnXml: xml, flowIds: Object.keys(flowLabels) });
 
       expect(imported.warnings).toEqual([]);
       expect(imported.ids).toEqual(expect.arrayContaining(requiredIds));
       expect(imported.ids.length).toBeGreaterThanOrEqual(metrics.shapeCount + metrics.edgeCount);
+      expect(imported.labels).toEqual(Object.entries(flowLabels)
+        .map(([id, text]) => ({ id, text, atDiPosition: true })));
     });
   });
 });

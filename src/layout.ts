@@ -4,7 +4,7 @@ import type {
   LayoutModel, LayoutNode, LayoutParticipant, ProcessGraph,
 } from './model.js';
 import type { Bounds, LayoutOptions, Point } from './types.js';
-import { assignEdgePorts, outsideStub } from './ports.js';
+import { assignEdgePorts, outsideStub, type PortSide } from './ports.js';
 import { assignRanks } from './rank.js';
 import type { ExistingDiElement } from './read-di.js';
 import { routeOrthogonal, type OccupiedSegment } from './router.js';
@@ -259,9 +259,25 @@ function horizontalCorridorBlocked(
   return false;
 }
 
-function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
+function gatewayPort(point: Point, side: PortSide, bounds: Bounds | undefined): Point {
+  if (!bounds) return point;
+  // Slots are allocated on the bounding box. Move the waypoint inward to the diamond.
+  if (side === 'left' || side === 'right') {
+    const inset = Math.abs(point.y - centerY(bounds)) * bounds.width / bounds.height;
+    return { x: point.x + (side === 'left' ? inset : -inset), y: point.y };
+  }
+  const inset = Math.abs(point.x - centerX(bounds)) * bounds.height / bounds.width;
+  return { x: point.x, y: point.y + (side === 'top' ? inset : -inset) };
+}
+
+function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
   const boundsById = new Map<string, Bounds>();
-  for (const node of graph.nodes) { if (node.bounds) boundsById.set(node.id, node.bounds); }
+  const gatewayBounds = new Map<string, Bounds>();
+  for (const node of graph.nodes) {
+    if (!node.bounds) continue;
+    boundsById.set(node.id, node.bounds);
+    if (node.type.endsWith('Gateway')) gatewayBounds.set(node.id, node.bounds);
+  }
   for (const be of graph.boundaryEvents) { if (be.bounds) boundsById.set(be.id, be.bounds); }
   const boundaryHosts = new Map(graph.boundaryEvents.map((event) => [event.id, event.hostId]));
   const boundaryEventIds = new Set(boundaryHosts.keys());
@@ -276,9 +292,15 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
       if (host && centerX(event) >= host.x + host.width) return ['right', targetSide];
       return ['bottom', targetSide];
     }
-    if (edge.backward) return ['top', 'top'];
     const source = boundsById.get(edge.sourceId)!;
     const target = boundsById.get(edge.targetId)!;
+    if (edge.backward) {
+      if (source.x >= target.x + target.width && centerY(source) > centerY(target)) {
+        // After transposition the return enters from the right, clear of the caption below the gateway.
+        return ['right', vertical ? 'bottom' : 'right'];
+      }
+      return ['top', 'top'];
+    }
     if (horizontalCorridorBlocked(
       edge.sourceId,
       edge.targetId,
@@ -312,8 +334,8 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
     const endStub = outsideStub(edgePorts.target, edgePorts.targetSide, spacing.routingClearance);
     edge.points = routeOrthogonal({
       edgeId: edge.id,
-      startPort: edgePorts.source,
-      endPort: edgePorts.target,
+      startPort: gatewayPort(edgePorts.source, edgePorts.sourceSide, gatewayBounds.get(edge.sourceId)),
+      endPort: gatewayPort(edgePorts.target, edgePorts.targetSide, gatewayBounds.get(edge.targetId)),
       startStub,
       endStub,
       obstacles,
@@ -676,15 +698,15 @@ function placeBoundaryEventsDeep(graph: ProcessGraph): void {
   }
 }
 
-function routeDeep(graph: ProcessGraph, spacing: Spacing): void {
+function routeDeep(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
   placeAnnotations(graph, spacing);
   placeDataElements(graph, spacing);
-  routeSequenceEdges(graph, spacing);
+  routeSequenceEdges(graph, spacing, vertical);
   routeAssociations(graph);
   routeDataAssociations(graph);
   placeGroups(graph);
   for (const node of graph.nodes) {
-    if (node.subGraph) routeDeep(node.subGraph, spacing);
+    if (node.subGraph) routeDeep(node.subGraph, spacing, vertical);
   }
 }
 
@@ -738,6 +760,7 @@ function refreshAfterBoundsRestore(
   graph: ProcessGraph,
   spacing: Spacing,
   preserve: (id: string) => boolean,
+  vertical: boolean,
   container = graph.participant?.bounds,
 ): void {
   separateRestoredNodes(graph, spacing, preserve, container);
@@ -745,16 +768,17 @@ function refreshAfterBoundsRestore(
   placeAnnotations(graph, spacing, preserve);
   placeDataElements(graph, spacing, preserve);
   placeGroups(graph, preserve);
-  routeSequenceEdges(graph, spacing);
+  routeSequenceEdges(graph, spacing, vertical);
   routeAssociations(graph);
   routeDataAssociations(graph);
   for (const node of graph.nodes) {
-    if (node.subGraph) refreshAfterBoundsRestore(node.subGraph, spacing, preserve, node.bounds);
+    if (node.subGraph) refreshAfterBoundsRestore(node.subGraph, spacing, preserve, vertical, node.bounds);
   }
 }
 
 export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
   const spacing = SPACING[options.spacing ?? 'normal'];
+  const vertical = options.direction === 'top-to-bottom';
 
   type GraphItem = { kind: 'graph'; graph: ProcessGraph; order: number };
   type BlackBoxItem = { kind: 'blackbox'; participant: LayoutParticipant; order: number };
@@ -803,8 +827,8 @@ export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
   for (const graph of model.graphs) placeBoundaryEvents(graph);
   for (const graph of model.graphs) applySubgraphOffsets(graph);
   for (const graph of model.graphs) placeBoundaryEventsDeep(graph);
-  for (const graph of model.graphs) routeDeep(graph, spacing);
-  if (options.direction === 'top-to-bottom') applyTopToBottom(model);
+  for (const graph of model.graphs) routeDeep(graph, spacing, vertical);
+  if (vertical) applyTopToBottom(model);
   routeMessageEdges(model, spacing);
 }
 
@@ -870,6 +894,7 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   if (policy === 'replace' && !hasPins) return;
 
   const spacing = SPACING[options.spacing ?? 'normal'];
+  const vertical = options.direction === 'top-to-bottom';
 
   function preserve(id: string): boolean {
     return (policy !== 'replace' || pins.has(id)) && !!di.get(id)?.bounds;
@@ -892,9 +917,9 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   }
 
   for (const graph of model.graphs) {
-    if (options.direction === 'top-to-bottom') transposeGraph(graph);
-    refreshAfterBoundsRestore(graph, spacing, preserve);
-    if (options.direction === 'top-to-bottom') transposeGraph(graph);
+    if (vertical) transposeGraph(graph);
+    refreshAfterBoundsRestore(graph, spacing, preserve, vertical);
+    if (vertical) transposeGraph(graph);
   }
   routeMessageEdges(model, spacing);
 

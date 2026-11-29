@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import BpmnModdle from 'bpmn-moddle';
 import { describe, expect, it } from 'vitest';
 import { layoutBpmn } from '../src/index.js';
@@ -145,6 +146,29 @@ function expectCleanRouting(geometry: Awaited<ReturnType<typeof routingGeometry>
 }
 
 describe('orthogonal routing', () => {
+  it.each(['left-to-right', 'top-to-bottom'] as const)('keeps the rework loop local in %s layout', async (direction) => {
+    const input = await readFile(new URL('./fixtures/single-process.bpmn', import.meta.url), 'utf8');
+    const geometry = await routingGeometry((await layoutBpmn(input, { direction })).xml);
+    expectCleanRouting(geometry);
+
+    const loop = geometry.edges.find((edge) => edge.id === 'Flow_Loop')!;
+    const rework = geometry.shapes.get('Rework')!;
+    const gateway = geometry.shapes.get('Decision')!;
+    const end = geometry.shapes.get('End')!;
+    const vertical = direction === 'top-to-bottom';
+    const flowAxis = vertical ? 'y' : 'x';
+    const [start, next] = loop.points;
+    expect(start).toEqual(vertical
+      ? { x: rework.x + rework.width / 2, y: rework.y + rework.height }
+      : { x: rework.x + rework.width, y: rework.y + rework.height / 2 });
+    expect(next[flowAxis]).toBeGreaterThan(start[flowAxis]);
+    expect(Math.max(...loop.points.map((point) => point[flowAxis]))).toBeLessThan(end[flowAxis]);
+
+    const target = loop.points.at(-1)!;
+    const deltaY = Math.abs(target.y - (gateway.y + gateway.height / 2));
+    expect(target.x).toBe(gateway.x + gateway.width - deltaY * gateway.width / gateway.height);
+  });
+
   it('does not take a diagram-scale detour to avoid one crossing', () => {
     const route = routeOrthogonal({
       edgeId: 'new-edge',

@@ -14,6 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   retaining a pinned route, and report flows with no clear label position.
 - Show npm downloads over the last 18 months in the README.
 
+### Fixed
+
+- Route returns from lower branches beside the branch so they stay clear of
+  downstream events, and attach sequence flows to the gateway outline.
+
 ## [0.1.2] - 2026-11-27
 
 ### Added

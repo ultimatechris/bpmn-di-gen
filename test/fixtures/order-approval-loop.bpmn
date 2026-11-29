@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_OrderApproval" targetNamespace="http://example.com/order-approval">
+  <bpmn:process id="Process_OrderApproval" name="Purchase order approval">
+    <bpmn:laneSet id="Approval_Lanes">
+      <bpmn:lane id="Lane_Buyer" name="Purchasing">
+        <bpmn:flowNodeRef>OrderReceived</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>ReviewOrder</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>CheckTerms</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>ReleaseOrder</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>OrderReleased</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_Requester" name="Requester">
+        <bpmn:flowNodeRef>ReadComments</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>ReviseOrder</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="OrderReceived" name="Order received" />
+    <bpmn:userTask id="ReviewOrder" name="Review purchase order" />
+    <bpmn:exclusiveGateway id="CheckTerms" name="Terms approved?" />
+    <bpmn:userTask id="ReadComments" name="Read buyer comments" />
+    <bpmn:userTask id="ReviseOrder" name="Revise purchase order" />
+    <bpmn:serviceTask id="ReleaseOrder" name="Release order" />
+    <bpmn:endEvent id="OrderReleased" name="Order released" />
+    <bpmn:sequenceFlow id="Order_ToReview" sourceRef="OrderReceived" targetRef="ReviewOrder" />
+    <bpmn:sequenceFlow id="Order_ToCheck" sourceRef="ReviewOrder" targetRef="CheckTerms" />
+    <bpmn:sequenceFlow id="Order_Accept" name="Approved" sourceRef="CheckTerms" targetRef="ReleaseOrder" />
+    <bpmn:sequenceFlow id="Order_SendBack" name="Changes needed" sourceRef="CheckTerms" targetRef="ReadComments" />
+    <bpmn:sequenceFlow id="Order_ToRevise" sourceRef="ReadComments" targetRef="ReviseOrder" />
+    <bpmn:sequenceFlow id="Order_Resubmit" name="Resubmit" sourceRef="ReviseOrder" targetRef="ReviewOrder" />
+    <bpmn:sequenceFlow id="Order_ToEnd" sourceRef="ReleaseOrder" targetRef="OrderReleased" />
+  </bpmn:process>
+</bpmn:definitions>

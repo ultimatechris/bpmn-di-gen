@@ -1,6 +1,10 @@
-import type { LayoutBoundaryEvent, LayoutModel, LayoutLane, LayoutNode, LayoutParticipant, ProcessGraph } from './model.js';
+import { contains, expanded, overlaps } from './geometry.js';
+import type {
+  LayoutAssociation, LayoutBoundaryEvent, LayoutDataAssociation, LayoutEdge, LayoutLane,
+  LayoutModel, LayoutNode, LayoutParticipant, ProcessGraph,
+} from './model.js';
 import type { Bounds, LayoutOptions, Point } from './types.js';
-import { assignEdgePorts, outsideStub } from './ports.js';
+import { assignEdgePorts, outsideStub, type PortSide } from './ports.js';
 import { assignRanks } from './rank.js';
 import type { ExistingDiElement } from './read-di.js';
 import { routeOrthogonal, type OccupiedSegment } from './router.js';
@@ -214,22 +218,8 @@ function centerX(bounds: Bounds): number {
   return bounds.x + bounds.width / 2;
 }
 
-function overlaps(a: Bounds, b: Bounds): boolean {
-  return a.x < b.x + b.width && b.x < a.x + a.width
-    && a.y < b.y + b.height && b.y < a.y + a.height;
-}
-
 function deduplicate(points: Point[]): Point[] {
   return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
-}
-
-function expanded(bounds: Bounds, clearance: number): Bounds {
-  return {
-    x: bounds.x - clearance,
-    y: bounds.y - clearance,
-    width: bounds.width + clearance * 2,
-    height: bounds.height + clearance * 2,
-  };
 }
 
 function addOccupiedSegments(edgeId: string, points: Point[], occupied: OccupiedSegment[]): void {
@@ -269,9 +259,25 @@ function horizontalCorridorBlocked(
   return false;
 }
 
-function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
+function gatewayPort(point: Point, side: PortSide, bounds: Bounds | undefined): Point {
+  if (!bounds) return point;
+  // Slots are allocated on the bounding box. Move the waypoint inward to the diamond.
+  if (side === 'left' || side === 'right') {
+    const inset = Math.abs(point.y - centerY(bounds)) * bounds.width / bounds.height;
+    return { x: point.x + (side === 'left' ? inset : -inset), y: point.y };
+  }
+  const inset = Math.abs(point.x - centerX(bounds)) * bounds.height / bounds.width;
+  return { x: point.x, y: point.y + (side === 'top' ? inset : -inset) };
+}
+
+function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
   const boundsById = new Map<string, Bounds>();
-  for (const node of graph.nodes) { if (node.bounds) boundsById.set(node.id, node.bounds); }
+  const gatewayBounds = new Map<string, Bounds>();
+  for (const node of graph.nodes) {
+    if (!node.bounds) continue;
+    boundsById.set(node.id, node.bounds);
+    if (node.type.endsWith('Gateway')) gatewayBounds.set(node.id, node.bounds);
+  }
   for (const be of graph.boundaryEvents) { if (be.bounds) boundsById.set(be.id, be.bounds); }
   const boundaryHosts = new Map(graph.boundaryEvents.map((event) => [event.id, event.hostId]));
   const boundaryEventIds = new Set(boundaryHosts.keys());
@@ -286,9 +292,15 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
       if (host && centerX(event) >= host.x + host.width) return ['right', targetSide];
       return ['bottom', targetSide];
     }
-    if (edge.backward) return ['top', 'top'];
     const source = boundsById.get(edge.sourceId)!;
     const target = boundsById.get(edge.targetId)!;
+    if (edge.backward) {
+      if (source.x >= target.x + target.width && centerY(source) > centerY(target)) {
+        // After transposition the return enters from the right, clear of the caption below the gateway.
+        return ['right', vertical ? 'bottom' : 'right'];
+      }
+      return ['top', 'top'];
+    }
     if (horizontalCorridorBlocked(
       edge.sourceId,
       edge.targetId,
@@ -322,8 +334,8 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing): void {
     const endStub = outsideStub(edgePorts.target, edgePorts.targetSide, spacing.routingClearance);
     edge.points = routeOrthogonal({
       edgeId: edge.id,
-      startPort: edgePorts.source,
-      endPort: edgePorts.target,
+      startPort: gatewayPort(edgePorts.source, edgePorts.sourceSide, gatewayBounds.get(edge.sourceId)),
+      endPort: gatewayPort(edgePorts.target, edgePorts.targetSide, gatewayBounds.get(edge.targetId)),
       startStub,
       endStub,
       obstacles,
@@ -686,15 +698,15 @@ function placeBoundaryEventsDeep(graph: ProcessGraph): void {
   }
 }
 
-function routeDeep(graph: ProcessGraph, spacing: Spacing): void {
+function routeDeep(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
   placeAnnotations(graph, spacing);
   placeDataElements(graph, spacing);
-  routeSequenceEdges(graph, spacing);
+  routeSequenceEdges(graph, spacing, vertical);
   routeAssociations(graph);
   routeDataAssociations(graph);
   placeGroups(graph);
   for (const node of graph.nodes) {
-    if (node.subGraph) routeDeep(node.subGraph, spacing);
+    if (node.subGraph) routeDeep(node.subGraph, spacing, vertical);
   }
 }
 
@@ -737,10 +749,7 @@ function separateRestoredNodes(
     if (area) {
       const vertical = horizontalAlternatives(transposeBounds(bounds), obstacles.map(transposeBounds), spacing.nodeGap)
         .map(transposeBounds);
-      position = [after, before, ...vertical].find((candidate) => (
-        candidate.x >= area.x && candidate.x + candidate.width <= area.x + area.width
-        && candidate.y >= area.y && candidate.y + candidate.height <= area.y + area.height
-      )) ?? after;
+      position = [after, before, ...vertical].find((candidate) => contains(area, candidate)) ?? after;
     }
     node.bounds = position;
     if (node.subGraph) shiftGraphDeep(node.subGraph, position.x - bounds.x, position.y - bounds.y, preserve);
@@ -751,6 +760,7 @@ function refreshAfterBoundsRestore(
   graph: ProcessGraph,
   spacing: Spacing,
   preserve: (id: string) => boolean,
+  vertical: boolean,
   container = graph.participant?.bounds,
 ): void {
   separateRestoredNodes(graph, spacing, preserve, container);
@@ -758,16 +768,17 @@ function refreshAfterBoundsRestore(
   placeAnnotations(graph, spacing, preserve);
   placeDataElements(graph, spacing, preserve);
   placeGroups(graph, preserve);
-  routeSequenceEdges(graph, spacing);
+  routeSequenceEdges(graph, spacing, vertical);
   routeAssociations(graph);
   routeDataAssociations(graph);
   for (const node of graph.nodes) {
-    if (node.subGraph) refreshAfterBoundsRestore(node.subGraph, spacing, preserve, node.bounds);
+    if (node.subGraph) refreshAfterBoundsRestore(node.subGraph, spacing, preserve, vertical, node.bounds);
   }
 }
 
 export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
   const spacing = SPACING[options.spacing ?? 'normal'];
+  const vertical = options.direction === 'top-to-bottom';
 
   type GraphItem = { kind: 'graph'; graph: ProcessGraph; order: number };
   type BlackBoxItem = { kind: 'blackbox'; participant: LayoutParticipant; order: number };
@@ -816,8 +827,8 @@ export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
   for (const graph of model.graphs) placeBoundaryEvents(graph);
   for (const graph of model.graphs) applySubgraphOffsets(graph);
   for (const graph of model.graphs) placeBoundaryEventsDeep(graph);
-  for (const graph of model.graphs) routeDeep(graph, spacing);
-  if (options.direction === 'top-to-bottom') applyTopToBottom(model);
+  for (const graph of model.graphs) routeDeep(graph, spacing, vertical);
+  if (vertical) applyTopToBottom(model);
   routeMessageEdges(model, spacing);
 }
 
@@ -865,13 +876,14 @@ function applyGraphDi(
   }
 }
 
-function restoreGraphEdges(graph: ProcessGraph, di: ExistingDi, preserveEdge: (id: string) => boolean): void {
-  for (const edge of [...graph.edges, ...graph.associations, ...graph.dataAssociations]) {
-    const entry = di.get(edge.id);
-    if (entry?.points && preserveEdge(edge.id)) edge.points = entry.points;
-  }
+type RoutedEdge = LayoutEdge | LayoutAssociation | LayoutDataAssociation;
+
+function restoreGraphEdges(graph: ProcessGraph, restore: (edge: RoutedEdge) => void): void {
+  graph.edges.forEach(restore);
+  graph.associations.forEach(restore);
+  graph.dataAssociations.forEach(restore);
   for (const node of graph.nodes) {
-    if (node.subGraph) restoreGraphEdges(node.subGraph, di, preserveEdge);
+    if (node.subGraph) restoreGraphEdges(node.subGraph, restore);
   }
 }
 
@@ -882,15 +894,19 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   if (policy === 'replace' && !hasPins) return;
 
   const spacing = SPACING[options.spacing ?? 'normal'];
+  const vertical = options.direction === 'top-to-bottom';
 
   function preserve(id: string): boolean {
     return (policy !== 'replace' || pins.has(id)) && !!di.get(id)?.bounds;
   }
 
-  function preserveEdge(id: string): boolean {
-    if (pins.has(id)) return true;
-    if (policy !== 'complete') return false;
-    return !!di.get(id)?.points;
+  function restoreEdge(edge: RoutedEdge): void {
+    const entry = di.get(edge.id);
+    if (!entry || (policy !== 'complete' && !pins.has(edge.id))) return;
+    if (entry.points) edge.points = entry.points;
+    if ('type' in edge && (policy === 'complete' || entry.points)) {
+      edge.labelBounds = entry.labelBounds;
+    }
   }
 
   const restoreEdges = policy === 'complete' || hasPins;
@@ -901,17 +917,14 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   }
 
   for (const graph of model.graphs) {
-    if (options.direction === 'top-to-bottom') transposeGraph(graph);
-    refreshAfterBoundsRestore(graph, spacing, preserve);
-    if (options.direction === 'top-to-bottom') transposeGraph(graph);
+    if (vertical) transposeGraph(graph);
+    refreshAfterBoundsRestore(graph, spacing, preserve, vertical);
+    if (vertical) transposeGraph(graph);
   }
   routeMessageEdges(model, spacing);
 
   if (restoreEdges) {
-    for (const graph of model.graphs) restoreGraphEdges(graph, di, preserveEdge);
-    for (const edge of model.messageEdges) {
-      const entry = di.get(edge.id);
-      if (entry?.points && preserveEdge(edge.id)) edge.points = entry.points;
-    }
+    for (const graph of model.graphs) restoreGraphEdges(graph, restoreEdge);
+    model.messageEdges.forEach(restoreEdge);
   }
 }

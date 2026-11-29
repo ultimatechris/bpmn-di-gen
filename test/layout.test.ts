@@ -59,10 +59,6 @@ describe('single-process layout', () => {
     expect(process.isExecutable).toBe(true);
     expect(process.$attrs['vendor:owner']).toBe('research');
     expect(definitions.$attrs['vendor:revision']).toBe('research-1');
-
-    const loop = edges.find((edge) => edge.bpmnElement.id === 'Flow_Loop');
-    const minimumNodeY = Math.min(...[...shapes.values()].map((shape) => shape.bounds.y));
-    expect(Math.min(...loop.waypoint.map((point: any) => point.y))).toBeLessThan(minimumNodeY);
   });
 
   it('does not overlap flow-node shapes', async () => {

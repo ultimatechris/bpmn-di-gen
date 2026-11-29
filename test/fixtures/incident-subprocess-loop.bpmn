@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  id="Definitions_IncidentHandling" targetNamespace="http://example.com/incident-handling">
+  <bpmn:process id="Process_IncidentHandling" name="Incident response">
+    <bpmn:startEvent id="IncidentReported" name="Incident reported" />
+    <bpmn:subProcess id="ResolveIncident" name="Resolve incident">
+      <bpmn:startEvent id="InvestigationStarted" name="Investigation started" />
+      <bpmn:exclusiveGateway id="AssessEvidence" name="Evidence sufficient?" />
+      <bpmn:userTask id="ApplyMitigation" name="Apply mitigation" />
+      <bpmn:userTask id="CollectLogs" name="Collect more logs" />
+      <bpmn:endEvent id="Mitigated" name="Mitigated" />
+      <bpmn:sequenceFlow id="Incident_ToAssess" sourceRef="InvestigationStarted" targetRef="AssessEvidence" />
+      <bpmn:sequenceFlow id="Incident_Enough" name="Sufficient" sourceRef="AssessEvidence" targetRef="ApplyMitigation" />
+      <bpmn:sequenceFlow id="Incident_Missing" name="Need more logs" sourceRef="AssessEvidence" targetRef="CollectLogs" />
+      <bpmn:sequenceFlow id="Incident_Reassess" sourceRef="CollectLogs" targetRef="AssessEvidence" />
+      <bpmn:sequenceFlow id="Incident_Mitigated" sourceRef="ApplyMitigation" targetRef="Mitigated" />
+    </bpmn:subProcess>
+    <bpmn:serviceTask id="PublishSummary" name="Publish incident summary" />
+    <bpmn:endEvent id="IncidentClosed" name="Incident closed" />
+    <bpmn:sequenceFlow id="Incident_ToResolve" sourceRef="IncidentReported" targetRef="ResolveIncident" />
+    <bpmn:sequenceFlow id="Incident_ToSummary" sourceRef="ResolveIncident" targetRef="PublishSummary" />
+    <bpmn:sequenceFlow id="Incident_ToClose" sourceRef="PublishSummary" targetRef="IncidentClosed" />
+  </bpmn:process>
+</bpmn:definitions>

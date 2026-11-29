@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import BpmnModdle from 'bpmn-moddle';
 import { describe, expect, it } from 'vitest';
-import { layoutBpmn } from '../src/index.js';
+import { layoutBpmn, type LayoutDirection } from '../src/index.js';
 import { routeOrthogonal } from '../src/router.js';
 
 const BYPASS_PROCESS = `<?xml version="1.0" encoding="UTF-8"?>
@@ -40,6 +41,9 @@ const MESSAGE_OBSTACLE_PROCESS = `<?xml version="1.0" encoding="UTF-8"?>
 
 interface Point { x: number; y: number }
 interface Rect { x: number; y: number; width: number; height: number }
+
+const directions = ['left-to-right', 'top-to-bottom'] as const;
+const spacingOptions = ['compact', 'normal', 'spacious'] as const;
 
 function segments(points: Point[]): Array<{ a: Point; b: Point }> {
   return points.slice(1).map((point, index) => ({ a: points[index], b: point }));
@@ -144,7 +148,34 @@ function expectCleanRouting(geometry: Awaited<ReturnType<typeof routingGeometry>
   }
 }
 
+function expectForwardFacingExit(points: Point[], bounds: Rect, direction: LayoutDirection): void {
+  const [start, next] = points;
+  const vertical = direction === 'top-to-bottom';
+  expect(start).toEqual(vertical
+    ? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height }
+    : { x: bounds.x + bounds.width, y: bounds.y + bounds.height / 2 });
+  expect(next[vertical ? 'y' : 'x']).toBeGreaterThan(start[vertical ? 'y' : 'x']);
+}
+
 describe('orthogonal routing', () => {
+  it.each(directions)('keeps the rework loop local in %s layout', async (direction) => {
+    const input = await readFile(new URL('./fixtures/single-process.bpmn', import.meta.url), 'utf8');
+    const geometry = await routingGeometry((await layoutBpmn(input, { direction })).xml);
+    expectCleanRouting(geometry);
+
+    const loop = geometry.edges.find((edge) => edge.id === 'Flow_Loop')!;
+    const rework = geometry.shapes.get('Rework')!;
+    const gateway = geometry.shapes.get('Decision')!;
+    const end = geometry.shapes.get('End')!;
+    const flowAxis = direction === 'top-to-bottom' ? 'y' : 'x';
+    expectForwardFacingExit(loop.points, rework, direction);
+    expect(Math.max(...loop.points.map((point) => point[flowAxis]))).toBeLessThan(end[flowAxis]);
+
+    const target = loop.points.at(-1)!;
+    const deltaY = Math.abs(target.y - (gateway.y + gateway.height / 2));
+    expect(target.x).toBe(gateway.x + gateway.width - deltaY * gateway.width / gateway.height);
+  });
+
   it('does not take a diagram-scale detour to avoid one crossing', () => {
     const route = routeOrthogonal({
       edgeId: 'new-edge',
@@ -185,5 +216,44 @@ describe('orthogonal routing', () => {
 
     const message = geometry.edges.find((edge) => edge.id === 'Message_ToReceiver');
     expect(message?.points[0].x).toBe(message?.points.at(-1)?.x);
+  });
+});
+
+describe.each(directions)('return loops in %s layout', (direction) => {
+  it.each(spacingOptions)('keeps a multi-step approval return clear of the end event with %s spacing', async (spacing) => {
+    const input = await readFile(new URL('./fixtures/order-approval-loop.bpmn', import.meta.url), 'utf8');
+    const geometry = await routingGeometry((await layoutBpmn(input, { direction, spacing })).xml);
+    expectCleanRouting(geometry);
+
+    const loop = geometry.edges.find((edge) => edge.id === 'Order_Resubmit')!;
+    const review = geometry.shapes.get('ReviewOrder')!;
+    const end = geometry.shapes.get('OrderReleased')!;
+    expectForwardFacingExit(loop.points, geometry.shapes.get('ReviseOrder')!, direction);
+    const target = loop.points.at(-1)!;
+    expect(target.x).toBe(review.x + review.width);
+    expect(target.y).toBeGreaterThan(review.y);
+    expect(target.y).toBeLessThan(review.y + review.height);
+    const endAndCaption = { x: end.x - 32, y: end.y, width: end.width + 64, height: end.height + 20 };
+    expect(segments(loop.points).some((segment) => segmentHitsRect(segment, endAndCaption))).toBe(false);
+  });
+
+  it.each(spacingOptions)('keeps a review loop inside an expanded subprocess with %s spacing', async (spacing) => {
+    const input = await readFile(new URL('./fixtures/incident-subprocess-loop.bpmn', import.meta.url), 'utf8');
+    const geometry = await routingGeometry((await layoutBpmn(input, { direction, spacing })).xml);
+    const container = geometry.shapes.get('ResolveIncident')!;
+    geometry.shapes.delete('ResolveIncident');
+    expectCleanRouting(geometry);
+
+    const loop = geometry.edges.find((edge) => edge.id === 'Incident_Reassess')!;
+    const end = geometry.shapes.get('Mitigated')!;
+    const axis = direction === 'top-to-bottom' ? 'y' : 'x';
+    expectForwardFacingExit(loop.points, geometry.shapes.get('CollectLogs')!, direction);
+    expect(Math.max(...loop.points.map((point) => point[axis]))).toBeLessThan(end[axis]);
+    for (const { x, y } of loop.points) {
+      expect(x).toBeGreaterThan(container.x);
+      expect(x).toBeLessThan(container.x + container.width);
+      expect(y).toBeGreaterThan(container.y);
+      expect(y).toBeLessThan(container.y + container.height);
+    }
   });
 });

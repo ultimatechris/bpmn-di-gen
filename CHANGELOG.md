@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Generate explicit label bounds for named sequence and message flows in both
+  layout directions. Preserve saved label bounds in `complete` mode or when
+  retaining a pinned route, and report flows with no clear label position.
+- Show npm downloads over the last 18 months in the README.
+
+### Fixed
+
+- Route returns from lower branches beside the branch so they stay clear of
+  downstream events, and attach sequence flows to the gateway outline.
+- Keep generated flow labels clear of nearby event and gateway captions.
+
 ## [0.1.2] - 2026-11-27
 
 ### Added

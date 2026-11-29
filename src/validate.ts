@@ -1,4 +1,5 @@
 import { BpmnLayoutError } from './errors.js';
+import { validBounds } from './geometry.js';
 import type { Diagnostic } from './types.js';
 
 function finite(value: unknown): value is number {
@@ -41,9 +42,7 @@ export function validateGeneratedDefinitions(definitions: any): void {
       });
     }
     if (element.$type === 'bpmndi:BPMNShape') {
-      const bounds = element.bounds;
-      if (!bounds || !finite(bounds.x) || !finite(bounds.y) || !finite(bounds.width) || !finite(bounds.height)
-        || bounds.width <= 0 || bounds.height <= 0) {
+      if (!validBounds(element.bounds)) {
         diagnostics.push({
           severity: 'error',
           code: 'INVALID_SHAPE_BOUNDS',
@@ -58,6 +57,14 @@ export function validateGeneratedDefinitions(definitions: any): void {
           severity: 'error',
           code: 'INVALID_EDGE_WAYPOINTS',
           message: `DI edge ${element.id} has invalid waypoints.`,
+          elementId: element.id,
+        });
+      }
+      if (element.label && !validBounds(element.label.bounds)) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'INVALID_EDGE_LABEL_BOUNDS',
+          message: `DI edge ${element.id} has invalid label bounds.`,
           elementId: element.id,
         });
       }

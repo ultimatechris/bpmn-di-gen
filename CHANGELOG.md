@@ -5,14 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
 ### Added
 
-- Generate explicit label bounds for named sequence and message flows in both
-  layout directions. Preserve saved label bounds in `complete` mode or when
-  retaining a pinned route, and report flows with no clear label position.
+- Place labels for named sequence and message flows in both layout directions.
+  `complete` preserves valid saved label positions. `repair` repositions labels
+  for rerouted flows and preserves valid positions on pinned routes.
+- Report `FLOW_LABEL_UNPLACED` when there is no clear space for a label near its
+  route.
 - Show npm downloads over the last 18 months in the README.
+- Cover BPMN semantic round-trips, containment, and saved diagram geometry in
+  both layout directions. Browser tests check rendered labels and return loops
+  across lanes and inside an expanded subprocess.
 
 ### Fixed
 

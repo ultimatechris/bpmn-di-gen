@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { checkDi } from './check-di.js';
 import { BpmnLayoutError, layoutBpmn } from './index.js';
-import type { DiPolicy, LayoutDirection, LayoutSpacing } from './types.js';
+import type { Diagnostic, DiPolicy, LayoutDirection, LayoutMetrics, LayoutSpacing } from './types.js';
 
 interface CliOptions {
   input?: string;
@@ -11,13 +12,25 @@ interface CliOptions {
   spacing?: LayoutSpacing;
   diPolicy?: DiPolicy;
   pins?: string[];
+  check?: boolean;
 }
+
+interface CliReport {
+  status: 'written' | Awaited<ReturnType<typeof checkDi>>['status'] | 'error';
+  diagnostics: Diagnostic[];
+  metrics?: LayoutMetrics;
+}
+
+const checkExitCode = { valid: 0, 'needs-layout': 1, 'invalid-input': 2 } as const;
 
 function usage(): string {
   return `Usage: bpmn-di-gen <input.bpmn> --output <output.bpmn> [options]
+       bpmn-di-gen <input.bpmn> --check [--json]
 
 Options:
-  -o, --output <file>       Output BPMN file (required)
+  -o, --output <file>       Output BPMN file for layout
+  --check                   Inspect existing DI without writing a file
+  --json                    Write one JSON report to stdout
   --direction <direction>   left-to-right (default) or top-to-bottom
   --spacing <spacing>       compact, normal (default), or spacious
   --di-policy <policy>      replace (default), complete, or repair
@@ -39,6 +52,10 @@ function parseArguments(args: string[]): CliOptions {
     if (value === '-h' || value === '--help') {
       process.stdout.write(`${usage()}\n`);
       process.exit(0);
+    } else if (value === '--check') {
+      options.check = true;
+    } else if (value === '--json') {
+      continue;
     } else if (value === '-o' || value === '--output') {
       options.output = nextValue(index, value);
       index += 1;
@@ -62,31 +79,68 @@ function parseArguments(args: string[]): CliOptions {
       throw new Error(`Unexpected argument: ${value}`);
     }
   }
-  if (!options.input || !options.output) throw new Error('An input file and --output are required.');
+  if (options.check) {
+    if (!options.input) throw new Error('An input file is required for --check.');
+    if (options.output || options.direction || options.spacing || options.diPolicy || options.pins) {
+      throw new Error('--check cannot be combined with layout options or --output.');
+    }
+  } else if (!options.input || !options.output) {
+    throw new Error('An input file and --output are required.');
+  }
   return options;
 }
 
+function writeJson(report: CliReport): void {
+  process.stdout.write(`${JSON.stringify(report)}\n`);
+}
+
+function diagnosticLines(diagnostics: Diagnostic[]): string {
+  return diagnostics.map((item) => `\n${item.code}: ${item.message}`).join('');
+}
+
 async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const json = args.includes('--json');
+  let failureCode = 'INVALID_ARGUMENTS';
   try {
-    const options = parseArguments(process.argv.slice(2));
+    const options = parseArguments(args);
+    failureCode = 'INPUT_READ_FAILED';
     const xml = await readFile(options.input!, 'utf8');
+    if (options.check) {
+      failureCode = 'DI_CHECK_FAILED';
+      const report = await checkDi(xml);
+      process.exitCode = checkExitCode[report.status];
+      if (json) writeJson(report);
+      else {
+        const summary = {
+          valid: 'usable DI', 'needs-layout': 'DI needs layout', 'invalid-input': 'invalid BPMN input',
+        }[report.status];
+        process.stderr.write(`bpmn-di-gen: ${basename(options.input!)}: ${summary}${diagnosticLines(report.diagnostics)}\n`);
+      }
+      return;
+    }
+    failureCode = 'LAYOUT_FAILED';
     const result = await layoutBpmn(xml, {
       direction: options.direction,
       spacing: options.spacing,
       diPolicy: options.diPolicy,
       pins: options.pins,
     });
+    failureCode = 'OUTPUT_WRITE_FAILED';
     await writeFile(options.output!, result.xml, 'utf8');
-    process.stderr.write(
-      `${basename(options.output!)}: ${result.metrics.shapeCount} shapes, ${result.metrics.edgeCount} edges, `
-      + `${result.diagnostics.length} diagnostics\n`,
-    );
+    if (json) writeJson({ status: 'written', diagnostics: result.diagnostics, metrics: result.metrics });
+    else {
+      process.stderr.write(
+        `${basename(options.output!)}: ${result.metrics.shapeCount} shapes, ${result.metrics.edgeCount} edges, `
+        + `${result.diagnostics.length} diagnostics\n`,
+      );
+    }
   } catch (error) {
-    const details = error instanceof BpmnLayoutError && error.diagnostics.length
-      ? `\n${error.diagnostics.map((item) => `${item.code}: ${item.message}`).join('\n')}`
-      : '';
-    process.stderr.write(`bpmn-di-gen: ${(error as Error).message}${details}\n`);
-    process.exitCode = 1;
+    const message = (error as Error).message;
+    const details = error instanceof BpmnLayoutError ? error.diagnostics : [];
+    if (json) writeJson({ status: 'error', diagnostics: [{ severity: 'error', code: failureCode, message }, ...details] });
+    else process.stderr.write(`bpmn-di-gen: ${message}${diagnosticLines(details)}\n`);
+    process.exitCode = args.includes('--check') ? 3 : 1;
   }
 }
 

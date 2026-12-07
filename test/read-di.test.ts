@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readExistingDi } from '../src/read-di.js';
 
 describe('existing DI reader', () => {
-  it('accepts only finite positive bounds and finite edge waypoints', () => {
+  it('accepts only finite positive bounds and finite routes with movement', () => {
     const definitions = {
       diagrams: [{
         plane: {
@@ -20,12 +20,17 @@ describe('existing DI reader', () => {
             {
               $type: 'bpmndi:BPMNEdge',
               bpmnElement: { id: 'Valid_Edge' },
-              waypoint: [{ x: 1, y: 2 }, { x: 3, y: 4 }],
+              waypoint: [{ x: 1, y: 2 }, { x: 1, y: 2 }, { x: 3, y: 4 }],
             },
             {
               $type: 'bpmndi:BPMNEdge',
               bpmnElement: { id: 'Invalid_Edge' },
               waypoint: [{ x: 1, y: 2 }, { x: Number.NaN, y: 4 }],
+            },
+            {
+              $type: 'bpmndi:BPMNEdge',
+              bpmnElement: { id: 'Collapsed_Edge' },
+              waypoint: [{ x: 1, y: 2 }, { x: 1, y: 2 }],
             },
           ],
         },

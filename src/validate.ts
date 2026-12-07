@@ -1,17 +1,10 @@
 import { BpmnLayoutError } from './errors.js';
-import { validBounds } from './geometry.js';
+import { validBounds, validWaypoints } from './geometry.js';
 import type { Diagnostic } from './types.js';
 
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-export function validateGeneratedDefinitions(definitions: any): void {
+export function diGeometryDiagnostics(definitions: any, requireLabelBounds = false): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const diagrams = definitions.diagrams ?? [];
-  if (!diagrams.length || diagrams.some((diagram: any) => !diagram.plane)) {
-    diagnostics.push({ severity: 'error', code: 'MISSING_DIAGRAM', message: 'Generated BPMN has no diagram plane.' });
-  }
   const elements = diagrams.flatMap((diagram: any) => diagram.plane?.planeElement ?? []);
   const semanticIds = new Set<string>();
   const visited = new Set<any>();
@@ -33,12 +26,13 @@ export function validateGeneratedDefinitions(definitions: any): void {
 
   for (const element of elements) {
     const semanticId = element.bpmnElement?.id;
+    const elementId = requireLabelBounds ? element.id : semanticId ?? element.id;
     if (!semanticId || !semanticIds.has(semanticId)) {
       diagnostics.push({
         severity: 'error',
         code: 'UNRESOLVED_DI_REFERENCE',
         message: `DI element ${element.id} does not reference a semantic BPMN element.`,
-        elementId: element.id,
+        elementId,
       });
     }
     if (element.$type === 'bpmndi:BPMNShape') {
@@ -47,28 +41,45 @@ export function validateGeneratedDefinitions(definitions: any): void {
           severity: 'error',
           code: 'INVALID_SHAPE_BOUNDS',
           message: `DI shape ${element.id} has invalid bounds.`,
-          elementId: element.id,
+          elementId,
+        });
+      }
+      if (element.label?.bounds && !validBounds(element.label.bounds)) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'INVALID_SHAPE_LABEL_BOUNDS',
+          message: `DI shape ${element.id} has invalid label bounds.`,
+          elementId,
         });
       }
     } else if (element.$type === 'bpmndi:BPMNEdge') {
       const points = element.waypoint ?? [];
-      if (points.length < 2 || points.some((point: any) => !finite(point.x) || !finite(point.y))) {
+      if (!validWaypoints(points)) {
         diagnostics.push({
           severity: 'error',
           code: 'INVALID_EDGE_WAYPOINTS',
           message: `DI edge ${element.id} has invalid waypoints.`,
-          elementId: element.id,
+          elementId,
         });
       }
-      if (element.label && !validBounds(element.label.bounds)) {
+      if (element.label && (requireLabelBounds || element.label.bounds) && !validBounds(element.label.bounds)) {
         diagnostics.push({
           severity: 'error',
           code: 'INVALID_EDGE_LABEL_BOUNDS',
           message: `DI edge ${element.id} has invalid label bounds.`,
-          elementId: element.id,
+          elementId,
         });
       }
     }
+  }
+  return diagnostics;
+}
+
+export function validateGeneratedDefinitions(definitions: any): void {
+  const diagnostics = diGeometryDiagnostics(definitions, true);
+  const diagrams = definitions.diagrams ?? [];
+  if (!diagrams.length || diagrams.some((diagram: any) => !diagram.plane)) {
+    diagnostics.unshift({ severity: 'error', code: 'MISSING_DIAGRAM', message: 'Generated BPMN has no diagram plane.' });
   }
   if (diagnostics.length) throw new BpmnLayoutError('Generated BPMN DI failed validation.', diagnostics);
 }

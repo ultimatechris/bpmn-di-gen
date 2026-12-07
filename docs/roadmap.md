@@ -31,12 +31,10 @@ verify rendered label text and position.
 
 ## 0.3.0 CLI for automated workflows
 
-- Add `--json` so CI and scripts can consume diagnostic codes, affected BPMN
-  element IDs, and layout metrics when available.
-- Add a read-only `--check` command for missing or invalid DI. Define and test
-  distinct exit statuses for usable DI, DI that needs work, and invalid BPMN input.
-- Document one pipeline example that checks a generated BPMN model, lays it out
-  when needed, and consumes the structured diagnostics.
+`--json` exposes diagnostic codes, BPMN element IDs, and layout metrics to
+scripts. The read-only `--check` command distinguishes usable DI, DI that needs
+layout, and invalid BPMN. The [CI example](../README.md#in-ci-or-scripts) shows
+how to check a model, generate DI when needed, and consume the diagnostics.
 
 ## 0.4.0 reliable partial layouts and larger diagrams
 

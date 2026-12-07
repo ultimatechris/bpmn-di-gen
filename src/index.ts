@@ -5,6 +5,7 @@ import { BpmnLayoutError } from './errors.js';
 import { placeFlowLabels } from './flow-labels.js';
 import { applyDiPolicy, layoutModel } from './layout.js';
 import type { ProcessGraph } from './model.js';
+import { parseDefinitions } from './parse.js';
 import { readExistingDi, type ExistingDiElement } from './read-di.js';
 import type { LayoutMetrics, LayoutOptions, LayoutResult } from './types.js';
 import { validateGeneratedDefinitions } from './validate.js';
@@ -113,17 +114,8 @@ function validateOptions(options: LayoutOptions): void {
  */
 export async function layoutBpmn(xml: string, options: LayoutOptions = {}): Promise<LayoutResult> {
   validateOptions(options);
-  if (typeof xml !== 'string' || !xml.trim()) throw new BpmnLayoutError('BPMN XML must be a non-empty string.');
   const moddle = new BpmnModdle();
-  let definitions: any;
-  let warnings: any[] = [];
-  try {
-    const parsed = await moddle.fromXML(xml);
-    definitions = parsed.rootElement;
-    warnings = parsed.warnings ?? [];
-  } catch (error) {
-    throw new BpmnLayoutError(`Unable to parse BPMN XML: ${(error as Error).message}`, [], { cause: error });
-  }
+  const { definitions, warnings } = await parseDefinitions(xml, moddle);
 
   const policy = options.diPolicy ?? 'replace';
   const pins = new Set(options.pins);

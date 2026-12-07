@@ -54,7 +54,54 @@ console.log(`${metrics.shapeCount} shapes, ${metrics.edgeCount} edges`);
 npx bpmn-di-gen input.bpmn -o output.bpmn
 npx bpmn-di-gen input.bpmn -o output.bpmn --direction top-to-bottom --spacing compact
 npx bpmn-di-gen input.bpmn -o output.bpmn --di-policy repair --pins Task_Review,Flow_Approved
+npx bpmn-di-gen input.bpmn --check --json
 npx bpmn-di-gen --help
+```
+
+### In CI or scripts
+
+`--check` reads the input and inspects existing diagram interchange (DI). It
+requires a usable plane for each supported process or collaboration and checks
+for missing shapes and edges, unresolved references, and invalid geometry.
+Collapsed subprocesses can omit their child DI. Layout options and
+`--output` apply only to generation.
+
+| `--check` exit code | JSON status | Meaning |
+| --- | --- | --- |
+| 0 | `valid` | The input has usable DI |
+| 1 | `needs-layout` | DI is missing, incomplete, or invalid |
+| 2 | `invalid-input` | BPMN cannot be parsed or contains semantic errors the CLI can detect |
+| 3 | `error` | The check could not run, for example because the input file could not be read |
+
+`--json` writes a single report to stdout for a check or layout. The report has
+a `status` and a `diagnostics` array. Each diagnostic includes a `severity`,
+`code`, `message`, and an `elementId` when known. A successful layout reports
+`written` and includes the same `metrics` as the library API. The BPMN XML
+goes to the file specified by `--output`.
+
+For a CI step with `bpmn-di-gen` and `jq` on the PATH, check a generated model,
+reuse valid DI, and regenerate only when the check reports layout work.
+
+```sh
+set -eu
+input=generated.bpmn
+output=diagram.bpmn
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+
+if bpmn-di-gen "$input" --check --json > "$report"; then
+  cp "$input" "$output"
+else
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    cat "$report" >&2
+    exit "$status"
+  fi
+  jq -c '.diagnostics[] | {code, elementId}' "$report" >&2
+  bpmn-di-gen "$input" --output "$output" --di-policy repair --json > "$report"
+fi
+
+jq -c '{status, diagnostics, metrics}' "$report"
 ```
 
 ## Options

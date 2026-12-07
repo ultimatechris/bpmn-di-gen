@@ -1,4 +1,4 @@
-import { validBounds } from './geometry.js';
+import { validBounds, validWaypoints } from './geometry.js';
 import type { Bounds, Point } from './types.js';
 
 export interface ExistingDiElement {
@@ -26,7 +26,7 @@ export function readExistingDi(definitions: any): Map<string, ExistingDiElement>
       } else if (element.$type === 'bpmndi:BPMNEdge') {
         const points: Point[] = (element.waypoint ?? []).map((wp: any) => ({ x: wp.x, y: wp.y }));
         const edge: ExistingDiElement = {};
-        if (points.length >= 2 && points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))) edge.points = points;
+        if (validWaypoints(points)) edge.points = points;
         if (validBounds(element.label?.bounds)) edge.labelBounds = copyBounds(element.label.bounds);
         if (edge.points || edge.labelBounds) result.set(elementId, { ...result.get(elementId), ...edge });
       }

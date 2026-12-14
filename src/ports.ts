@@ -84,10 +84,10 @@ export function assignEdgePorts(
     const bounds = boundsById.get(group[0].nodeId)!;
     const verticalSide = group[0].side === 'left' || group[0].side === 'right';
     const available = Math.max(0, (verticalSide ? bounds.height : bounds.width) - 20);
+    const center = verticalSide
+      ? bounds.y + bounds.height / 2
+      : bounds.x + bounds.width / 2;
     if (projectedNodeIds.has(group[0].nodeId) && available > 0) {
-      const center = verticalSide
-        ? bounds.y + bounds.height / 2
-        : bounds.x + bounds.width / 2;
       const minimum = center - available / 2;
       const maximum = center + available / 2;
       const separation = Math.min(10, available / Math.max(1, group.length - 1));
@@ -105,6 +105,18 @@ export function assignEdgePorts(
 
       for (let index = 0; index < group.length; index += 1) {
         offsets.set(`${group[index].edge.id}:${group[index].endpoint}`, positions[index] - center);
+      }
+      continue;
+    }
+
+    // Keep an aligned forward flow straight when a return or branch shares its side.
+    const [aligned, competing] = group.filter(({ edge, remoteCoordinate }) =>
+      verticalSide && edge.type === 'sequence' && !edge.backward && remoteCoordinate === center);
+    if (aligned && !competing && group.length > 1) {
+      const anchor = group.indexOf(aligned);
+      const spacing = available / (2 * Math.max(anchor + 1, group.length - anchor));
+      for (let index = 0; index < group.length; index += 1) {
+        offsets.set(`${group[index].edge.id}:${group[index].endpoint}`, (index - anchor) * spacing);
       }
       continue;
     }

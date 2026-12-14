@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- Report `DI_LAYOUT_CONFLICT` when fixed positions prevent a shape or route from
+  fitting in its container.
+- Add reproducible layout benchmarks and enforce input size and layout entry
+  limits before routing.
+- Show repair of a purchase-order workflow in the README.
+
+### Fixed
+
+- Place new shapes inside moved or pinned lanes, pools, and subprocesses. Fit
+  generated containers around pinned descendants.
+- Route new flows around retained sequence and message flow routes.
+- Keep aligned forward flows straight when a branch or return shares a port side.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

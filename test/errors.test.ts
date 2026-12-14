@@ -25,6 +25,11 @@ function inside(inner: any, outer: any): boolean {
     && inner.y + inner.height <= outer.y + outer.height;
 }
 
+function processXml(content: string): string {
+  return `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:limits">
+    <bpmn:process id="Process_Limits">${content}</bpmn:process></bpmn:definitions>`;
+}
+
 describe('diagnostics and errors', () => {
   it('rejects empty and malformed XML with a domain error', async () => {
     await expect(layoutBpmn('')).rejects.toBeInstanceOf(BpmnLayoutError);
@@ -40,20 +45,40 @@ describe('diagnostics and errors', () => {
     await expect(layoutBpmn(xml)).rejects.toThrow('No layoutable BPMN process');
   });
 
-  it('rejects excessive subprocess nesting with a domain error', async () => {
-    let content = '<bpmn:task id="Nested_Leaf" />';
-    for (let depth = 0; depth < 258; depth += 1) {
-      content = `<bpmn:subProcess id="Nested_${depth}">${content}</bpmn:subProcess>`;
-    }
-    const xml = `<?xml version="1.0"?>
-      <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
-        id="Definitions_Deep" targetNamespace="http://example.com">
-        <bpmn:process id="Process_Deep">${content}</bpmn:process>
-      </bpmn:definitions>`;
-
-    await expect(layoutBpmn(xml)).rejects.toMatchObject({
+  it('accepts 256 expanded subprocess levels and rejects the next level', async () => {
+    const leaf = '<bpmn:task id="Nested_Leaf" />';
+    const nest = (depth: number): string => Array.from({ length: depth }, (_, index) => index)
+      .reduce((content, index) => `<bpmn:subProcess id="Nested_${index}">${content}</bpmn:subProcess>`, leaf);
+    await expect(layoutBpmn(processXml(nest(256)))).resolves.toMatchObject({ metrics: { shapeCount: 257 } });
+    await expect(layoutBpmn(processXml(nest(257)))).rejects.toMatchObject({
       name: 'BpmnLayoutError',
       message: expect.stringContaining('nesting exceeds the supported depth'),
+    });
+  });
+
+  it('accepts 256 lane levels and rejects the next level', async () => {
+    const lane = '<bpmn:lane id="Leaf"><bpmn:flowNodeRef>Task</bpmn:flowNodeRef></bpmn:lane>';
+    const nest = (depth: number): string => Array.from({ length: depth - 1 }, (_, index) => index)
+      .reduce((content, index) => `<bpmn:lane id="Lane_${index}"><bpmn:childLaneSet id="Set_${index}">${content}</bpmn:childLaneSet></bpmn:lane>`, lane);
+    const xml = (depth: number): string => processXml(`<bpmn:laneSet id="Lanes">${nest(depth)}</bpmn:laneSet><bpmn:task id="Task" />`);
+    await expect(layoutBpmn(xml(256))).resolves.toMatchObject({ metrics: { laneCount: 256 } });
+    await expect(layoutBpmn(xml(257))).rejects.toThrow('BPMN lane nesting exceeds the supported depth');
+  });
+
+  it('caps the number of process entries before routing', async () => {
+    const tasks = Array.from({ length: 1_024 }, (_, index) => `<bpmn:task id="Task_${index}" />`).join('');
+    await expect(layoutBpmn(processXml(tasks))).resolves.toMatchObject({ metrics: { shapeCount: 1_024 } });
+    await expect(layoutBpmn(processXml(tasks + '<bpmn:task id="Extra" />'))).rejects.toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'LAYOUT_SIZE_LIMIT' })],
+    });
+  });
+
+  it('rejects XML over the input length limit before parsing', async () => {
+    const xml = processXml('<bpmn:task id="Task" />');
+    const atLimit = xml.padEnd(8 * 1024 * 1024);
+    await expect(layoutBpmn(atLimit)).resolves.toMatchObject({ metrics: { shapeCount: 1 } });
+    await expect(layoutBpmn(atLimit + ' ')).rejects.toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'XML_SIZE_LIMIT' })],
     });
   });
 

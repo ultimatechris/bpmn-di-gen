@@ -27,6 +27,38 @@ export function overlaps(a: Bounds, b: Bounds): boolean {
     && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
+export function intersection(a: Bounds | undefined, b: Bounds | undefined): Bounds | undefined {
+  if (!a || !b) return a ?? b;
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  return {
+    x, y,
+    width: Math.min(a.x + a.width, b.x + b.width) - x,
+    height: Math.min(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
+export function unionBounds(a: Bounds | undefined, b: Bounds): Bounds {
+  if (!a) return b;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x, y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
+export function fitBounds(bounds: Bounds, area?: Bounds): Bounds | undefined {
+  if (!area) return bounds;
+  if (bounds.width > area.width || bounds.height > area.height) return undefined;
+  return {
+    ...bounds,
+    x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)),
+    y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height)),
+  };
+}
+
 export function expanded(bounds: Bounds, clearance: number): Bounds {
   return {
     x: bounds.x - clearance,

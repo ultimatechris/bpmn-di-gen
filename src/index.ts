@@ -135,7 +135,7 @@ export async function layoutBpmn(xml: string, options: LayoutOptions = {}): Prom
       message: warning.message ?? String(warning),
     });
   }
-  layoutModel(model, options);
+  layoutModel(model, options, existingDi.size > 0);
   applyDiPolicy(model, existingDi, options);
   placeFlowLabels(model);
   const resultMetrics = metrics(model);

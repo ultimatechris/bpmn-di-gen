@@ -24,8 +24,8 @@ This matrix describes the current implementation.
 | Data associations | Supported | Routed between task and data element |
 | Groups | Supported | Bounding box around member nodes (or all nodes if unresolved) |
 | Flat lanes | Supported | Lane membership is a hard constraint |
-| Empty lanes | Supported | Retain configured minimum size |
-| Nested lane sets | Supported | Deepest membership and parent containment |
+| Empty lanes | Supported | Use the configured minimum size in fresh layouts and can shrink to fit a saved container |
+| Nested lane sets | Supported | Deepest membership and parent containment up to 256 levels |
 | Multiple standalone processes | Supported | Each process receives its own diagram plane |
 | One participant and process | Supported | Participant is sized around process/lanes |
 | Black-box participants | Supported | Sized to collaboration width; stacked in declaration order |
@@ -54,6 +54,9 @@ This matrix describes the current implementation.
 | `AMBIGUOUS_LANE_MEMBERSHIP` | A node belongs to multiple lanes at the same depth |
 | `UNROUTABLE_MESSAGE_FLOW` | A message-flow endpoint has no generated shape |
 | `FLOW_LABEL_UNPLACED` | A named flow has no clear label position near its route |
+| `DI_LAYOUT_CONFLICT` | A shape or route cannot fit the saved layout constraints |
+| `LAYOUT_SIZE_LIMIT` | The document exceeds the 1,024-entry layout budget |
+| `XML_SIZE_LIMIT` | The input exceeds 8,388,608 UTF-16 code units |
 | `UNSUPPORTED_ELEMENT` | A preserved BPMN element is outside the current layout subset |
 | `UNRESOLVED_GROUP_MEMBERS` | A group category resolves to no flow nodes, so all graph nodes are used |
 

@@ -24,6 +24,9 @@ const FLOW_NODE_TYPES = [
   'CallActivity',
 ];
 const MAX_NESTING_DEPTH = 256;
+const MAX_LAYOUT_ELEMENTS = 1_024;
+
+type ReserveElements = (count: number) => void;
 
 function isType(element: any, suffix: string): boolean {
   return typeof element?.$type === 'string' && element.$type.endsWith(suffix);
@@ -45,11 +48,13 @@ function collectLanes(
   parentId: string | undefined,
   depth: number,
   lanes: LayoutLane[],
+  reserveElements: ReserveElements,
 ): void {
-  if (depth > MAX_NESTING_DEPTH) {
+  if (depth >= MAX_NESTING_DEPTH && laneSets?.length) {
     throw new BpmnLayoutError(`BPMN lane nesting exceeds the supported depth of ${MAX_NESTING_DEPTH}.`);
   }
   for (const laneSet of laneSets ?? []) {
+    reserveElements(laneSet.lanes?.length ?? 0);
     for (const lane of laneSet.lanes ?? []) {
       const item: LayoutLane = {
         id: lane.id,
@@ -61,7 +66,7 @@ function collectLanes(
       };
       lanes.push(item);
       const childStart = lanes.length;
-      collectLanes(lane.childLaneSet ? [lane.childLaneSet] : [], lane.id, depth + 1, lanes);
+      if (lane.childLaneSet) collectLanes([lane.childLaneSet], lane.id, depth + 1, lanes, reserveElements);
       item.childIds = lanes.slice(childStart).filter((child) => child.parentId === lane.id).map((child) => child.id);
     }
   }
@@ -111,12 +116,14 @@ function buildGraph(
   participant: LayoutParticipant | undefined,
   diagnostics: Diagnostic[],
   isCollapsed: (id: string) => boolean,
+  reserveElements: ReserveElements,
   nestingDepth = 0,
 ): ProcessGraph {
   if (nestingDepth > MAX_NESTING_DEPTH) {
     throw new BpmnLayoutError(`BPMN subprocess nesting exceeds the supported depth of ${MAX_NESTING_DEPTH}.`);
   }
   const flowElements = process.flowElements ?? [];
+  reserveElements(flowElements.length + (process.artifacts?.length ?? 0));
 
   // Collect boundary events first
   const boundaryEvents: LayoutBoundaryEvent[] = [];
@@ -225,13 +232,14 @@ function buildGraph(
   // Recursively build subgraphs for expanded subprocesses
   for (const node of nodes) {
     if (isType(node.element, 'SubProcess') && node.element.flowElements?.length && !isCollapsed(node.id)) {
-      node.subGraph = buildGraph(node.element, undefined, diagnostics, isCollapsed, nestingDepth + 1);
+      node.subGraph = buildGraph(node.element, undefined, diagnostics, isCollapsed, reserveElements, nestingDepth + 1);
     }
   }
 
   // Collect data associations from task elements
   for (const element of flowElements) {
     if (!nodeIds.has(element.id)) continue;
+    reserveElements((element.dataInputAssociations?.length ?? 0) + (element.dataOutputAssociations?.length ?? 0));
     for (const da of element.dataInputAssociations ?? []) {
       const refs: any[] = da.sourceRef ?? [];
       const dataId = refs[0]?.id;
@@ -268,7 +276,7 @@ function buildGraph(
     });
 
   const lanes: LayoutLane[] = [];
-  collectLanes(process.laneSets, undefined, 0, lanes);
+  collectLanes(process.laneSets, undefined, 0, lanes, reserveElements);
   if (lanes.length) assignLaneMembership(nodes, lanes, diagnostics);
   const incoming = new Set(edges.filter((e) => nodeIds.has(e.targetId)).map((e) => e.targetId));
   const roots = nodes.filter((node) => !incoming.has(node.id)).map((node) => node.id);
@@ -277,6 +285,14 @@ function buildGraph(
 
 export function analyzeDefinitions(definitions: any, isCollapsed: (id: string) => boolean): LayoutModel {
   const diagnostics: Diagnostic[] = [];
+  let elements = 0;
+  const reserveElements: ReserveElements = (count) => {
+    elements += count;
+    if (elements > MAX_LAYOUT_ELEMENTS) {
+      const message = `BPMN layout exceeds the supported limit of ${MAX_LAYOUT_ELEMENTS} elements.`;
+      throw new BpmnLayoutError(message, [{ severity: 'error', code: 'LAYOUT_SIZE_LIMIT', message }]);
+    }
+  };
   const roots = definitions.rootElements ?? [];
   const processes = roots.filter((element: any) => isType(element, 'Process'));
   const collaboration = roots.find((element: any) => isType(element, 'Collaboration'));
@@ -285,6 +301,7 @@ export function analyzeDefinitions(definitions: any, isCollapsed: (id: string) =
 
   if (collaboration) {
     const collaborationParticipants: any[] = collaboration.participants ?? [];
+    reserveElements(collaborationParticipants.length + (collaboration.messageFlows?.length ?? 0));
     collaborationParticipants.forEach((element: any, order: number) => {
       const participant: LayoutParticipant = {
         id: element.id,
@@ -306,12 +323,12 @@ export function analyzeDefinitions(definitions: any, isCollapsed: (id: string) =
         });
         return;
       }
-      const graph = buildGraph(process, participant, diagnostics, isCollapsed);
+      const graph = buildGraph(process, participant, diagnostics, isCollapsed, reserveElements);
       graph.participantOrder = order;
       graphs.push(graph);
     });
   } else {
-    for (const process of processes) graphs.push(buildGraph(process, undefined, diagnostics, isCollapsed));
+    for (const process of processes) graphs.push(buildGraph(process, undefined, diagnostics, isCollapsed, reserveElements));
   }
 
   if (!graphs.length && !blackBoxParticipants.length) {

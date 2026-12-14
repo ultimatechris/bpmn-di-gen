@@ -195,6 +195,22 @@ describe('orthogonal routing', () => {
     expect(routeLength(route)).toBeLessThanOrEqual(220);
   });
 
+  it('uses the available path inside a container instead of a shorter route outside it', () => {
+    const area = { x: 0, y: 4, width: 100, height: 96 };
+    const route = routeOrthogonal({
+      edgeId: 'contained-edge',
+      startPort: { x: 10, y: 20 }, startStub: { x: 18, y: 20 },
+      endStub: { x: 82, y: 20 }, endPort: { x: 90, y: 20 },
+      obstacles: [{ x: 40, y: 0, width: 20, height: 70 }],
+      occupiedSegments: [], area,
+    });
+
+    expect(route.some(({ y }) => y >= 70)).toBe(true);
+    expect(route.every(({ x, y }) => x >= 0 && x <= 100 && y >= 4 && y <= 100)).toBe(true);
+    expect(segments(route).some((segment) => segmentHitsRect(segment,
+      { x: 40, y: 0, width: 20, height: 70 }))).toBe(false);
+  });
+
   it('routes a bypass around the task between its gateways', async () => {
     const result = await layoutBpmn(BYPASS_PROCESS);
     const geometry = await routingGeometry(result.xml);
@@ -224,6 +240,12 @@ describe.each(directions)('return loops in %s layout', (direction) => {
     const input = await readFile(new URL('./fixtures/order-approval-loop.bpmn', import.meta.url), 'utf8');
     const geometry = await routingGeometry((await layoutBpmn(input, { direction, spacing })).xml);
     expectCleanRouting(geometry);
+
+    const crossAxis = direction === 'top-to-bottom' ? 'x' : 'y';
+    for (const id of ['Order_ToCheck', 'Order_Accept']) {
+      const { points } = geometry.edges.find((edge) => edge.id === id)!;
+      expect(new Set(points.map((point) => point[crossAxis])).size, `${id} has a step`).toBe(1);
+    }
 
     const loop = geometry.edges.find((edge) => edge.id === 'Order_Resubmit')!;
     const review = geometry.shapes.get('ReviewOrder')!;

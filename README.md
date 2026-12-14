@@ -11,9 +11,23 @@ and other automated tools often contain no visual coordinates. `bpmn-di-gen`
 computes BPMN Diagram Interchange (DI) layout and returns the document with its
 semantic BPMN content preserved.
 
-```
-input.bpmn  ──▶  bpmn-di-gen  ──▶  output.bpmn
-(no layout)                         (renderable BPMN DI)
+## Before and after
+
+A purchase order can be approved or sent back to the requester for changes.
+The saved diagram only shows the approval path. In `repair` mode, bpmn-di-gen
+keeps the existing shapes in place, straightens the approval path, and draws
+the missing rework loop across both lanes.
+
+![Purchase order approval before and after repair. The repaired diagram has a straight approval path and a Changes needed branch that loops back from Revise purchase order to Review purchase order.](docs/images/order-approval-before-and-after.png)
+
+Run the [purchase order example](docs/examples/order-approval-partial.bpmn)
+from a checkout of this repository.
+
+```sh
+npm ci
+npm run build
+node dist/cli.js docs/examples/order-approval-partial.bpmn \
+  --di-policy repair --spacing compact --output order-approval.bpmn
 ```
 
 ## When do you need this?
@@ -127,6 +141,11 @@ three policies:
 `complete` and `repair` keep existing collapsed subprocesses collapsed.
 Pinning a saved flow route also keeps its valid label bounds.
 
+Generated shapes fit around saved bounds in their lanes, pools, and
+subprocesses where space permits. `DI_LAYOUT_CONFLICT` identifies an element
+whose shape or route cannot fit the saved constraints. Saved or pinned geometry
+still follows the selected policy.
+
 Specific elements can be locked to their current position regardless of policy:
 
 ```ts
@@ -169,9 +188,11 @@ describes planned releases and their acceptance criteria.
 }
 ```
 
-Invalid options or input, excessive subprocess/lane nesting, no layoutable process,
-and invalid generated DI throw a `BpmnLayoutError`. Structured diagnostics are
-attached when available.
+Invalid options or input, no layoutable process, and invalid generated DI throw
+a `BpmnLayoutError`. The input limits are 1,024 layout entries, 256 levels of
+lane or expanded subprocess nesting, and 8,388,608 UTF-16 code units of XML.
+See the [benchmarks](docs/benchmarks.md) for what counts toward each limit.
+Structured diagnostics are attached when available.
 
 ## Development
 

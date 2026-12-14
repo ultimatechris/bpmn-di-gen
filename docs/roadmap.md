@@ -14,8 +14,8 @@ BPMN constructs. The [support matrix](support-matrix.md) describes current cover
   a round-trip and that lanes and subprocesses contain their contents in both
   layout directions. The [DI policy tests](../test/di-policy.test.ts) verify
   saved bounds, rerouted edges, and pinned routes under `complete` and `repair`.
-- Show one before-and-after diagram in the README and link to the input BPMN so
-  readers can reproduce it with the CLI.
+- The [README example](../README.md#before-and-after) shows how `repair`
+  restores a missing rework loop across two lanes in an order approval diagram.
 
 Land these improvements as they are ready. Publish a 0.1 patch when there is a
 compatible layout, CLI, or security fix that benefits npm users.
@@ -38,14 +38,15 @@ how to check a model, generate DI when needed, and consume the diagnostics.
 
 ## 0.4.0 reliable partial layouts and larger diagrams
 
-- Place new elements around saved geometry while respecting lane, pool, and
-  subprocess boundaries. When fixed positions make those constraints incompatible,
-  surface a diagnostic so the caller can make a decision.
-- Cover crowded lanes, moved or pinned containers, and nested subprocesses in
-  regression tests. Compare saved bounds and routes directly for each DI policy.
-- Benchmark small, medium, and large shareable models in a documented environment.
-  Record diagram size, elapsed time, and peak memory. Use the results to set and
-  test limits for unusually large or deeply nested inputs.
+- Place generated shapes around saved geometry within lanes, pools, and
+  subprocesses. `DI_LAYOUT_CONFLICT` reports a shape or route that cannot fit
+  within the fixed layout constraints.
+- The [DI policy regressions](../test/di-policy.test.ts) cover crowded lanes,
+  moved or pinned containers, and nested subprocesses in both layout directions.
+  They compare saved bounds and routes directly for each policy.
+- The [benchmarks](benchmarks.md) record input size, elapsed time, and peak
+  memory for small, medium, large, and deeply nested inputs. The documented
+  size and nesting limits have acceptance and rejection tests.
 
 ## 1.0.0 compatibility commitment
 

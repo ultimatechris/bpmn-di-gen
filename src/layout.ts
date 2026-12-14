@@ -1,13 +1,13 @@
-import { contains, expanded, overlaps } from './geometry.js';
+import { contains, expanded, fitBounds, intersection, overlaps, unionBounds } from './geometry.js';
 import type {
   LayoutAssociation, LayoutBoundaryEvent, LayoutDataAssociation, LayoutEdge, LayoutLane,
   LayoutModel, LayoutNode, LayoutParticipant, ProcessGraph,
 } from './model.js';
-import type { Bounds, LayoutOptions, Point } from './types.js';
+import type { Bounds, Diagnostic, LayoutOptions, Point } from './types.js';
 import { assignEdgePorts, outsideStub, type PortSide } from './ports.js';
 import { assignRanks } from './rank.js';
 import type { ExistingDiElement } from './read-di.js';
-import { routeOrthogonal, type OccupiedSegment } from './router.js';
+import { routeHitsBounds, routeOrthogonal, type OccupiedSegment } from './router.js';
 
 interface Spacing {
   rankGap: number;
@@ -270,7 +270,9 @@ function gatewayPort(point: Point, side: PortSide, bounds: Bounds | undefined): 
   return { x: point.x, y: point.y + (side === 'top' ? inset : -inset) };
 }
 
-function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
+function routeSequenceEdges(
+  graph: ProcessGraph, spacing: Spacing, vertical: boolean, partial?: PartialLayout, container?: Bounds,
+): void {
   const boundsById = new Map<string, Bounds>();
   const gatewayBounds = new Map<string, Bounds>();
   for (const node of graph.nodes) {
@@ -313,6 +315,16 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boo
   });
   const obstacles = [...boundsById.values()].map((bounds) => expanded(bounds, spacing.routingClearance));
   const occupied: OccupiedSegment[] = [];
+  const saved = new Set<string>();
+  if (partial) {
+    for (const edge of graph.edges) {
+      const points = partial.savedRoute(edge.id);
+      if (!points) continue;
+      edge.points = points;
+      saved.add(edge.id);
+      addOccupiedSegments(edge.id, points, occupied);
+    }
+  }
   const orderedEdges = [...graph.edges].sort((left, right) => {
     const leftBoundary = boundaryEventIds.has(left.sourceId) ? 1 : 0;
     const rightBoundary = boundaryEventIds.has(right.sourceId) ? 1 : 0;
@@ -327,17 +339,40 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boo
     return leftDistance - rightDistance || left.id.localeCompare(right.id);
   });
 
+  const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
+  const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
+  const laneByNodeId = new Map(partial && leaves.length ? graph.nodes.map((node) =>
+    [node.id, effectiveLeaf(node, leaves, laneById)] as const) : []);
   for (const edge of orderedEdges) {
+    let area = container;
+    const sourceLane = laneByNodeId.get(boundaryHosts.get(edge.sourceId) ?? edge.sourceId);
+    if (sourceLane && sourceLane === laneByNodeId.get(boundaryHosts.get(edge.targetId) ?? edge.targetId)) {
+      for (let lane: LayoutLane | undefined = sourceLane; lane; lane = lane.parentId ? laneById.get(lane.parentId) : undefined) {
+        area = intersection(area, lane.bounds);
+      }
+    }
+    const inArea = ({ x, y }: Point): boolean => !area || (x >= area.x && x <= area.x + area.width
+      && y >= area.y && y <= area.y + area.height);
+    if (saved.has(edge.id)) {
+      if (!edge.points!.every(inArea)) warnRouteConflict(partial!, edge.id);
+      continue;
+    }
     const edgePorts = ports.get(edge.id);
     if (!edgePorts) continue;
-    const startStub = outsideStub(edgePorts.source, edgePorts.sourceSide, spacing.routingClearance);
-    const endStub = outsideStub(edgePorts.target, edgePorts.targetSide, spacing.routingClearance);
+    const startPort = gatewayPort(edgePorts.source, edgePorts.sourceSide, gatewayBounds.get(edge.sourceId));
+    const endPort = gatewayPort(edgePorts.target, edgePorts.targetSide, gatewayBounds.get(edge.targetId));
+    const routingArea = inArea(startPort) && inArea(endPort) ? area : undefined;
+    const fitStub = ({ x, y }: Point): Point => routingArea ? {
+      x: Math.max(routingArea.x, Math.min(x, routingArea.x + routingArea.width)),
+      y: Math.max(routingArea.y, Math.min(y, routingArea.y + routingArea.height)),
+    } : { x, y };
     edge.points = routeOrthogonal({
       edgeId: edge.id,
-      startPort: gatewayPort(edgePorts.source, edgePorts.sourceSide, gatewayBounds.get(edge.sourceId)),
-      endPort: gatewayPort(edgePorts.target, edgePorts.targetSide, gatewayBounds.get(edge.targetId)),
-      startStub,
-      endStub,
+      startPort,
+      endPort,
+      startStub: fitStub(outsideStub(edgePorts.source, edgePorts.sourceSide, spacing.routingClearance)),
+      endStub: fitStub(outsideStub(edgePorts.target, edgePorts.targetSide, spacing.routingClearance)),
+      area: routingArea,
       obstacles,
       occupiedSegments: occupied,
       options: {
@@ -351,6 +386,10 @@ function routeSequenceEdges(graph: ProcessGraph, spacing: Spacing, vertical: boo
         overlapLengthCost: 200,
       },
     });
+    if (partial && (!edge.points.every(inArea) || routeHitsBounds(edge.points,
+      [...boundsById].filter(([id]) => id !== edge.sourceId && id !== edge.targetId).map(([, bounds]) => bounds)))) {
+      warnRouteConflict(partial, edge.id);
+    }
     addOccupiedSegments(edge.id, edge.points, occupied);
   }
 }
@@ -396,7 +435,9 @@ function collectGraphRoutingGeometry(
   }
 }
 
-function routeMessageEdges(model: LayoutModel, spacing: Spacing): void {
+function routeMessageEdges(
+  model: LayoutModel, spacing: Spacing, savedRoute?: (id: string) => Point[] | undefined,
+): void {
   const boundsById = new Map<string, Bounds>();
   for (const edge of model.messageEdges) {
     const source = endpointBounds(model, edge.sourceId);
@@ -427,7 +468,15 @@ function routeMessageEdges(model: LayoutModel, spacing: Spacing): void {
   const occupied: OccupiedSegment[] = [];
   for (const graph of model.graphs) collectGraphRoutingGeometry(graph, rawObstacles, occupied);
   const obstacles = rawObstacles.map((bounds) => expanded(bounds, spacing.routingClearance));
+  const saved = new Set<string>();
   for (const edge of model.messageEdges) {
+    const points = savedRoute?.(edge.id);
+    if (points) {
+      edge.points = points;
+      saved.add(edge.id);
+      addOccupiedSegments(edge.id, points, occupied);
+      continue;
+    }
     const edgePorts = ports.get(edge.id);
     if (!edgePorts) continue;
     const startStub = outsideStub(edgePorts.source, edgePorts.sourceSide, spacing.routingClearance);
@@ -448,6 +497,7 @@ function routeMessageEdges(model: LayoutModel, spacing: Spacing): void {
   });
 
   for (const edge of orderedEdges) {
+    if (saved.has(edge.id)) continue;
     const edgePorts = ports.get(edge.id);
     if (!edgePorts) continue;
     edge.points = routeOrthogonal({
@@ -726,57 +776,38 @@ function horizontalAlternatives(bounds: Bounds, obstacles: Bounds[], gap: number
   return [{ ...bounds, x: after }, { ...bounds, x: before }];
 }
 
-function separateRestoredNodes(
-  graph: ProcessGraph,
-  spacing: Spacing,
-  preserve: (id: string) => boolean,
-  container?: Bounds,
-): void {
-  const restored = graph.nodes.flatMap((node) => preserve(node.id) ? [node.bounds!] : []);
-  if (!restored.length) return;
+function freeBounds(bounds: Bounds, obstacles: Bounds[], gap: number, area?: Bounds): Bounds | undefined {
+  const fitted = fitBounds(bounds, area);
+  if (!fitted || !obstacles.some((other) => overlaps(fitted, other))) return fitted;
 
-  const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
-  const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
-  for (const node of graph.nodes) {
-    const bounds = node.bounds!;
-    if (preserve(node.id) || !restored.some((other) => overlaps(bounds, other))) continue;
-
-    const obstacles = graph.nodes.flatMap((other) => other === node ? [] : [other.bounds!]);
-    const [after, before] = horizontalAlternatives(bounds, obstacles, spacing.nodeGap);
-    const lane = leaves.length ? effectiveLeaf(node, leaves, laneById).bounds : undefined;
-    const area = lane ?? container;
-    let position = after;
+  for (const separation of [gap, 0]) {
+    const rows = new Set([fitted.y]);
     if (area) {
-      const vertical = horizontalAlternatives(transposeBounds(bounds), obstacles.map(transposeBounds), spacing.nodeGap)
-        .map(transposeBounds);
-      position = [after, before, ...vertical].find((candidate) => contains(area, candidate)) ?? after;
+      rows.add(area.y);
+      rows.add(area.y + area.height - fitted.height);
+      for (const other of obstacles) {
+        rows.add(other.y - fitted.height - separation);
+        rows.add(other.y + other.height + separation);
+      }
     }
-    node.bounds = position;
-    if (node.subGraph) shiftGraphDeep(node.subGraph, position.x - bounds.x, position.y - bounds.y, preserve);
+    let best: Bounds | undefined;
+    let distance = Number.POSITIVE_INFINITY;
+    for (const y of rows) {
+      if (area && (y < area.y || y + fitted.height > area.y + area.height)) continue;
+      for (const candidate of horizontalAlternatives({ ...fitted, y }, obstacles, separation)) {
+        const cost = Math.abs(candidate.x - bounds.x) + Math.abs(candidate.y - bounds.y);
+        if (cost < distance && (!area || contains(area, candidate))) {
+          best = candidate;
+          distance = cost;
+        }
+      }
+    }
+    if (best) return best;
   }
+  return undefined;
 }
 
-function refreshAfterBoundsRestore(
-  graph: ProcessGraph,
-  spacing: Spacing,
-  preserve: (id: string) => boolean,
-  vertical: boolean,
-  container = graph.participant?.bounds,
-): void {
-  separateRestoredNodes(graph, spacing, preserve, container);
-  placeBoundaryEvents(graph, preserve);
-  placeAnnotations(graph, spacing, preserve);
-  placeDataElements(graph, spacing, preserve);
-  placeGroups(graph, preserve);
-  routeSequenceEdges(graph, spacing, vertical);
-  routeAssociations(graph);
-  routeDataAssociations(graph);
-  for (const node of graph.nodes) {
-    if (node.subGraph) refreshAfterBoundsRestore(node.subGraph, spacing, preserve, vertical, node.bounds);
-  }
-}
-
-export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
+export function layoutModel(model: LayoutModel, options: LayoutOptions, deferRouting = false): void {
   const spacing = SPACING[options.spacing ?? 'normal'];
   const vertical = options.direction === 'top-to-bottom';
 
@@ -824,56 +855,206 @@ export function layoutModel(model: LayoutModel, options: LayoutOptions): void {
     }
   }
 
-  for (const graph of model.graphs) placeBoundaryEvents(graph);
   for (const graph of model.graphs) applySubgraphOffsets(graph);
-  for (const graph of model.graphs) placeBoundaryEventsDeep(graph);
-  for (const graph of model.graphs) routeDeep(graph, spacing, vertical);
+  if (!deferRouting) {
+    for (const graph of model.graphs) {
+      placeBoundaryEvents(graph);
+      placeBoundaryEventsDeep(graph);
+      routeDeep(graph, spacing, vertical);
+    }
+  }
   if (vertical) applyTopToBottom(model);
-  routeMessageEdges(model, spacing);
+  if (!deferRouting) routeMessageEdges(model, spacing);
 }
 
 type ExistingDi = ReadonlyMap<string, ExistingDiElement>;
 
-function applyGraphDi(
-  graph: ProcessGraph,
-  di: ExistingDi,
-  preserve: (id: string) => boolean,
-): void {
-  for (const node of graph.nodes) {
-    const entry = di.get(node.id);
-    if (entry?.bounds && preserve(node.id)) {
-      const previous = node.bounds;
-      node.bounds = entry.bounds;
-      if (node.subGraph && previous) {
-        shiftGraphDeep(node.subGraph, entry.bounds.x - previous.x, entry.bounds.y - previous.y);
-      }
-    }
-    if (node.subGraph) applyGraphDi(node.subGraph, di, preserve);
+interface PartialLayout {
+  savedBounds: (id: string) => Bounds | undefined;
+  savedRoute: (id: string) => Point[] | undefined;
+  requiredBounds: ReadonlyMap<string, Bounds>;
+  spacing: Spacing;
+  vertical: boolean;
+  diagnostics: Diagnostic[];
+}
+
+function warnRouteConflict(layout: PartialLayout, id: string): void {
+  layout.diagnostics.push({ severity: 'warning', code: 'DI_LAYOUT_CONFLICT', elementId: id,
+    message: `Route ${id} crosses a container boundary or overlaps a shape under the saved layout constraints.` });
+}
+
+function fixedBounds(shapes: Array<{ id: string }>, savedBounds: PartialLayout['savedBounds']): Map<string, Bounds> {
+  const fixed = new Map<string, Bounds>();
+  for (const { id } of shapes) {
+    const bounds = savedBounds(id);
+    if (bounds) fixed.set(id, bounds);
   }
-  for (const be of graph.boundaryEvents) {
-    const entry = di.get(be.id);
-    if (entry?.bounds && preserve(be.id)) be.bounds = entry.bounds;
+  return fixed;
+}
+
+function placePartialBounds(
+  id: string, preferred: Bounds, placed: Map<string, Bounds>, layout: PartialLayout, area?: Bounds,
+  required = layout.requiredBounds.get(id),
+): Bounds {
+  const saved = placed.get(id);
+  const obstacles = [...placed].filter(([otherId]) => otherId !== id).map(([, bounds]) => bounds);
+  let constrainedArea = area;
+  if (required && !saved) {
+    const width = Math.max(preferred.width, required.width);
+    const height = Math.max(preferred.height, required.height);
+    preferred = { ...preferred, width, height };
+    // Restrict the origin to positions that enclose the fixed descendants.
+    constrainedArea = intersection(area, {
+      x: required.x + required.width - width, y: required.y + required.height - height,
+      width: 2 * width - required.width, height: 2 * height - required.height,
+    });
+  }
+  const next = saved ?? freeBounds(preferred, obstacles, layout.spacing.nodeGap, constrainedArea);
+  const savedConflict = saved && ((area && !contains(area, saved)) || obstacles.some((other) => overlaps(saved, other)));
+  if (!next || savedConflict) {
+    layout.diagnostics.push({
+      severity: 'warning', code: 'DI_LAYOUT_CONFLICT', elementId: id,
+      message: saved
+        ? `Saved bounds for ${id} overlap another shape or extend outside their container.`
+        : `No placement for ${id} can satisfy its container, required contents, and nearby shapes.`,
+    });
+  }
+  const bounds = next ?? fitBounds(preferred, constrainedArea) ?? fitBounds(preferred, area) ?? preferred;
+  placed.set(id, bounds);
+  return bounds;
+}
+
+function collectRequiredBounds(
+  graph: ProcessGraph, savedBounds: PartialLayout['savedBounds'], required: Map<string, Bounds>,
+): Bounds | undefined {
+  let contents: Bounds | undefined;
+  const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
+  const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
+  const laneContents = new Map<string, Bounds>();
+  for (const node of graph.nodes) {
+    if (node.subGraph) {
+      const children = collectRequiredBounds(node.subGraph, savedBounds, required);
+      if (children) required.set(node.id, children);
+    }
+    const bounds = savedBounds(node.id) ?? required.get(node.id);
+    if (!bounds) continue;
+    if (leaves.length) {
+      const laneId = effectiveLeaf(node, leaves, laneById).id;
+      laneContents.set(laneId, unionBounds(laneContents.get(laneId), bounds));
+    } else contents = unionBounds(contents, bounds);
+  }
+  for (const lane of [...graph.lanes].reverse()) {
+    const children = laneContents.get(lane.id);
+    if (children) required.set(lane.id, children);
+    const bounds = savedBounds(lane.id) ?? children;
+    if (!bounds) continue;
+    if (lane.parentId) laneContents.set(lane.parentId, unionBounds(laneContents.get(lane.parentId), bounds));
+    else contents = unionBounds(contents, bounds);
+  }
+  if (contents && graph.participant) required.set(graph.participant.id, contents);
+  return contents;
+}
+
+function placePartialPools(model: LayoutModel, layout: PartialLayout): void {
+  const graphs = new Map(model.graphs.flatMap((graph) => graph.participant ? [[graph.participant.id, graph] as const] : []));
+  const pools = [...model.graphs.flatMap((graph) => graph.participant ? [graph.participant] : []), ...model.blackBoxParticipants]
+    .sort((left, right) => left.participantOrder - right.participantOrder);
+  // Fit along the stacking axis, keeping already saved pools as obstacles.
+  const placed = new Map([...fixedBounds(pools, layout.savedBounds)].map(([id, bounds]) => [id, transposeBounds(bounds)]));
+  for (const pool of pools) {
+    const previous = pool.bounds!;
+    const required = layout.requiredBounds.get(pool.id);
+    pool.bounds = transposeBounds(placePartialBounds(pool.id, transposeBounds(previous), placed, layout, undefined,
+      required && transposeBounds(required)));
+    const graph = graphs.get(pool.id);
+    if (graph) shiftGraphDeep(graph, pool.bounds.x - previous.x, pool.bounds.y - previous.y);
+  }
+}
+
+function placePartialLanes(graph: ProcessGraph, layout: PartialLayout, container?: Bounds): Map<string, Point> {
+  const shifts = new Map<string, Point>();
+  const areas = new Map<string, Bounds>();
+  const byParent = new Map<string | undefined, LayoutLane[]>();
+  const placedByParent = new Map<string | undefined, Map<string, Bounds>>();
+  const scaledLanes = new Map<string, Bounds>();
+  for (const lane of graph.lanes) {
+    const siblings = byParent.get(lane.parentId) ?? [];
+    siblings.push(lane);
+    byParent.set(lane.parentId, siblings);
   }
   for (const lane of graph.lanes) {
-    const entry = di.get(lane.id);
-    if (entry?.bounds && preserve(lane.id)) lane.bounds = entry.bounds;
+    const previous = lane.bounds!;
+    const parentShift = lane.parentId ? shifts.get(lane.parentId) : undefined;
+    const area = lane.parentId ? areas.get(lane.parentId) : container;
+    let placed = placedByParent.get(lane.parentId);
+    if (!placed) {
+      const siblings = byParent.get(lane.parentId)!;
+      const fixed = fixedBounds(siblings, layout.savedBounds);
+      placed = fixed;
+      placedByParent.set(lane.parentId, fixed);
+      const generated = siblings.filter(({ id }) => !fixed.has(id));
+      const total = generated.reduce((height, member) => height + member.bounds!.height, 0);
+      const fixedHeight = [...fixed.values()].reduce((height, saved) => {
+        const shared = intersection(saved, area)!;
+        return height + (shared.width > 0 ? Math.max(0, shared.height) : 0);
+      }, 0);
+      const available = (area?.height ?? total + fixedHeight) - fixedHeight;
+      if (area && available > 0 && available < total) {
+        let y = area.y;
+        for (const member of generated) {
+          const height = member.bounds!.height * available / total;
+          scaledLanes.set(member.id, { ...member.bounds!, x: member.bounds!.x + (parentShift?.x ?? 0), y, height });
+          y += height;
+        }
+      }
+    }
+    const preferred = scaledLanes.get(lane.id)
+      ?? { ...previous, x: previous.x + (parentShift?.x ?? 0), y: previous.y + (parentShift?.y ?? 0) };
+    if (area && area.width > 0) preferred.width = Math.min(preferred.width, area.width);
+    lane.bounds = placePartialBounds(lane.id, preferred, placed, layout, area);
+    shifts.set(lane.id, { x: lane.bounds.x - previous.x, y: lane.bounds.y - previous.y });
+    areas.set(lane.id, intersection(area, lane.bounds)!);
   }
-  if (graph.participant) {
-    const entry = di.get(graph.participant.id);
-    if (entry?.bounds && preserve(graph.participant.id)) graph.participant.bounds = entry.bounds;
+  return shifts;
+}
+
+function refreshPartialGraph(graph: ProcessGraph, layout: PartialLayout, container = graph.participant?.bounds): void {
+  const { savedBounds, spacing, vertical } = layout;
+  const preserve = (id: string): boolean => !!savedBounds(id);
+  const laneShifts = placePartialLanes(graph, layout, container);
+  const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
+  const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
+  const artifacts = [...graph.annotations, ...graph.dataElements];
+  const placed = fixedBounds([...graph.nodes, ...artifacts], savedBounds);
+  for (const node of graph.nodes) {
+    const previous = node.bounds!;
+    const lane = leaves.length ? effectiveLeaf(node, leaves, laneById) : undefined;
+    const shift = lane && laneShifts.get(lane.id);
+    const preferred = { ...previous, x: previous.x + (shift?.x ?? 0), y: previous.y + (shift?.y ?? 0) };
+    let area = container;
+    for (let ancestor = lane; ancestor; ancestor = ancestor.parentId ? laneById.get(ancestor.parentId) : undefined) {
+      area = intersection(area, ancestor.bounds);
+    }
+    node.bounds = placePartialBounds(node.id, preferred, placed, layout, area);
+    if (node.subGraph) {
+      shiftGraphDeep(node.subGraph, node.bounds.x - previous.x, node.bounds.y - previous.y);
+      refreshPartialGraph(node.subGraph, layout, intersection(area, node.bounds));
+    }
   }
-  for (const ann of graph.annotations) {
-    const entry = di.get(ann.id);
-    if (entry?.bounds && preserve(ann.id)) ann.bounds = entry.bounds;
+
+  for (const shape of [...graph.boundaryEvents, ...artifacts, ...graph.groups]) {
+    shape.bounds = savedBounds(shape.id) ?? shape.bounds;
   }
-  for (const de of graph.dataElements) {
-    const entry = di.get(de.id);
-    if (entry?.bounds && preserve(de.id)) de.bounds = entry.bounds;
+  placeBoundaryEvents(graph, preserve);
+  placeAnnotations(graph, spacing, preserve);
+  placeDataElements(graph, spacing, preserve);
+  for (const artifact of artifacts) {
+    if (artifact.bounds) artifact.bounds = placePartialBounds(artifact.id, artifact.bounds, placed, layout, container);
   }
-  for (const group of graph.groups) {
-    const entry = di.get(group.id);
-    if (entry?.bounds && preserve(group.id)) group.bounds = entry.bounds;
-  }
+  placeGroups(graph, preserve);
+  routeSequenceEdges(graph, spacing, vertical, layout, container);
+  routeAssociations(graph);
+  routeDataAssociations(graph);
 }
 
 type RoutedEdge = LayoutEdge | LayoutAssociation | LayoutDataAssociation;
@@ -891,13 +1072,18 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   const policy = options.diPolicy ?? 'replace';
   const pins = new Set(options.pins ?? []);
   const hasPins = pins.size > 0;
-  if (policy === 'replace' && !hasPins) return;
+  if (!di.size || (policy === 'replace' && !hasPins)) return;
 
   const spacing = SPACING[options.spacing ?? 'normal'];
   const vertical = options.direction === 'top-to-bottom';
 
-  function preserve(id: string): boolean {
-    return (policy !== 'replace' || pins.has(id)) && !!di.get(id)?.bounds;
+  function savedBounds(id: string): Bounds | undefined {
+    const bounds = policy !== 'replace' || pins.has(id) ? di.get(id)?.bounds : undefined;
+    return bounds && (vertical ? transposeBounds(bounds) : bounds);
+  }
+
+  function savedRoute(id: string): Point[] | undefined {
+    return policy === 'complete' || pins.has(id) ? di.get(id)?.points : undefined;
   }
 
   function restoreEdge(edge: RoutedEdge): void {
@@ -910,18 +1096,20 @@ export function applyDiPolicy(model: LayoutModel, di: ExistingDi, options: Layou
   }
 
   const restoreEdges = policy === 'complete' || hasPins;
-  for (const graph of model.graphs) applyGraphDi(graph, di, preserve);
-  for (const participant of model.blackBoxParticipants) {
-    const entry = di.get(participant.id);
-    if (entry?.bounds && preserve(participant.id)) participant.bounds = entry.bounds;
-  }
-
-  for (const graph of model.graphs) {
-    if (vertical) transposeGraph(graph);
-    refreshAfterBoundsRestore(graph, spacing, preserve, vertical);
-    if (vertical) transposeGraph(graph);
-  }
-  routeMessageEdges(model, spacing);
+  const requiredBounds = new Map<string, Bounds>();
+  for (const graph of model.graphs) collectRequiredBounds(graph, savedBounds, requiredBounds);
+  const layout: PartialLayout = {
+    savedBounds, requiredBounds, spacing, vertical, diagnostics: model.diagnostics,
+    savedRoute: (id) => {
+      const points = savedRoute(id);
+      return vertical ? points?.map(transposePoint) : points;
+    },
+  };
+  if (vertical) applyTopToBottom(model);
+  placePartialPools(model, layout);
+  for (const graph of model.graphs) refreshPartialGraph(graph, layout);
+  if (vertical) applyTopToBottom(model);
+  routeMessageEdges(model, spacing, savedRoute);
 
   if (restoreEdges) {
     for (const graph of model.graphs) restoreGraphEdges(graph, restoreEdge);

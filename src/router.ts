@@ -30,6 +30,8 @@ export interface OrthogonalRouteRequest {
   /** Rectangles must already include the desired shape clearance. */
   obstacles: readonly Bounds[];
   occupiedSegments: readonly OccupiedSegment[];
+  /** Bounds of the routing area. Ports and stubs must be inside it. */
+  area?: Bounds;
   options?: OrthogonalRouterOptions;
 }
 
@@ -245,6 +247,11 @@ function segmentObstacleHits(a: Point, b: Point, obstacles: readonly Rect[]): nu
   return hits;
 }
 
+export function routeHitsBounds(points: Point[], bounds: Bounds[]): boolean {
+  const obstacles = normalizeObstacles(bounds);
+  return points.some((point, index) => index > 0 && segmentObstacleHits(points[index - 1], point, obstacles) > 0);
+}
+
 function segmentOccupiedCost(
   a: Point,
   b: Point,
@@ -361,7 +368,12 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   const allX = [...xs];
   const allY = [...ys];
   const margin = Math.max(costs.outerMargin, costs.trackSeparation * 2, 1);
-  const outer: Rect = {
+  const outer: Rect = request.area ? {
+    left: request.area.x,
+    top: request.area.y,
+    right: request.area.x + request.area.width,
+    bottom: request.area.y + request.area.height,
+  } : {
     left: Math.min(...allX) - margin,
     right: Math.max(...allX) + margin,
     top: Math.min(...allY) - margin,
@@ -372,8 +384,8 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   addCoordinate(ys, outer.top);
   addCoordinate(ys, outer.bottom);
 
-  const xValues = [...xs].sort((a, b) => a - b);
-  const yValues = [...ys].sort((a, b) => a - b);
+  const xValues = [...xs].filter((x) => x >= outer.left && x <= outer.right).sort((a, b) => a - b);
+  const yValues = [...ys].filter((y) => y >= outer.top && y <= outer.bottom).sort((a, b) => a - b);
   const nx = xValues.length;
   const ny = yValues.length;
   const nodeCount = nx * ny;
@@ -416,7 +428,8 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   // Rasterizing occupied segments makes transition scoring O(1) during A*.
   for (const segment of occupied) {
     if (axis(segment.start, segment.end) === 1) {
-      const yi = yIndex.get(segment.start.y)!;
+      const yi = yIndex.get(segment.start.y);
+      if (yi === undefined) continue;
       const minimum = Math.min(segment.start.x, segment.end.x);
       const maximum = Math.max(segment.start.x, segment.end.x);
       for (let xi = 0; xi < nx; xi += 1) {
@@ -428,7 +441,8 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
         }
       }
     } else {
-      const xi = xIndex.get(segment.start.x)!;
+      const xi = xIndex.get(segment.start.x);
+      if (xi === undefined) continue;
       const minimum = Math.min(segment.start.y, segment.end.y);
       const maximum = Math.max(segment.start.y, segment.end.y);
       for (let yi = 0; yi < ny; yi += 1) {

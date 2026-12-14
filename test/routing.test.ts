@@ -105,7 +105,7 @@ async function routingGeometry(xml: string): Promise<{
 }> {
   const definitions = (await new BpmnModdle().fromXML(xml)).rootElement;
   const elements = definitions.diagrams[0].plane.planeElement;
-  const shapes = new Map(elements
+  const shapes = new Map<string, Rect>(elements
     .filter((element: any) => element.$type === 'bpmndi:BPMNShape'
       && !['bpmn:Participant', 'bpmn:Lane', 'bpmn:Group'].includes(element.bpmnElement.$type))
     .map((element: any) => [element.bpmnElement.id, {
@@ -113,7 +113,7 @@ async function routingGeometry(xml: string): Promise<{
       y: element.bounds.y,
       width: element.bounds.width,
       height: element.bounds.height,
-    }]));
+    }] as const));
   const edges = elements
     .filter((element: any) => element.$type === 'bpmndi:BPMNEdge')
     .map((element: any) => ({

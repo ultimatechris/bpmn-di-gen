@@ -69,7 +69,12 @@ function parseArguments(args: string[]): CliOptions {
       options.diPolicy = nextValue(index, value) as DiPolicy;
       index += 1;
     } else if (value === '--pins') {
-      options.pins = nextValue(index, value).split(',').map((id) => id.trim()).filter(Boolean);
+      const raw = nextValue(index, value);
+      const pins = raw.split(',').map((id) => id.trim());
+      if (!pins.length || pins.some((id) => !id)) {
+        throw new Error('The --pins option must be a comma-separated list of non-empty element IDs.');
+      }
+      options.pins = pins;
       index += 1;
     } else if (value.startsWith('-')) {
       throw new Error(`Unknown option: ${value}`);
@@ -98,6 +103,8 @@ function diagnosticLines(diagnostics: Diagnostic[]): string {
   return diagnostics.map((item) => `\n${item.code}: ${item.message}`).join('');
 }
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const json = args.includes('--json');
@@ -105,7 +112,25 @@ async function main(): Promise<void> {
   try {
     const options = parseArguments(args);
     failureCode = 'INPUT_READ_FAILED';
-    const xml = await readFile(options.input!, 'utf8');
+    const bytes = await readFile(options.input!);
+    let xml: string;
+    try {
+      xml = utf8Decoder.decode(bytes);
+    } catch {
+      const message = 'Input file is not valid UTF-8.';
+      if (options.check) {
+        const report: CliReport = {
+          status: 'invalid-input',
+          diagnostics: [{ severity: 'error', code: 'INVALID_BPMN', message }],
+        };
+        process.exitCode = checkExitCode['invalid-input'];
+        if (json) writeJson(report);
+        else process.stderr.write(`bpmn-di-gen: ${basename(options.input!)}: invalid BPMN input${diagnosticLines(report.diagnostics)}\n`);
+        return;
+      }
+      failureCode = 'LAYOUT_FAILED';
+      throw new BpmnLayoutError(message, [{ severity: 'error', code: 'INVALID_BPMN', message }]);
+    }
     if (options.check) {
       failureCode = 'DI_CHECK_FAILED';
       const report = await checkDi(xml);

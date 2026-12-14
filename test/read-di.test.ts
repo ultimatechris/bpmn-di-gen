@@ -54,4 +54,17 @@ describe('existing DI reader', () => {
 
     expect(readExistingDi(definitions).get('Flow')).toEqual({ points: waypoints, labelBounds });
   });
+
+  it('merges shape bounds and expansion state independently across diagrams', () => {
+    const bounds = { x: 40, y: 50, width: 200, height: 120 };
+    const shape = { $type: 'bpmndi:BPMNShape', bpmnElement: { id: 'Sub' } };
+    const definitions = {
+      diagrams: [
+        { plane: { planeElement: [{ ...shape, bounds }] } },
+        { plane: { planeElement: [{ ...shape, isExpanded: true }] } },
+      ],
+    };
+
+    expect(readExistingDi(definitions).get('Sub')).toEqual({ bounds, isExpanded: true });
+  });
 });

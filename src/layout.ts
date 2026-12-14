@@ -1,3 +1,4 @@
+import { compareIds } from './compare-ids.js';
 import { contains, expanded, fitBounds, intersection, overlaps, unionBounds } from './geometry.js';
 import type {
   LayoutAssociation, LayoutBoundaryEvent, LayoutDataAssociation, LayoutEdge, LayoutLane,
@@ -62,8 +63,17 @@ function effectiveLeaf(node: LayoutNode, leaves: LayoutLane[], byId: Map<string,
   return descendants(selected, byId)[0];
 }
 
-function columnWidth(nodes: LayoutNode[]): number {
-  return nodes.reduce((maximum, node) => Math.max(maximum, node.width), 100);
+function rankLayout(nodes: LayoutNode[], rankGap: number): { widths: number[]; offsets: number[]; contentWidth: number } {
+  const maxRank = nodes.reduce((maximum, node) => Math.max(maximum, node.rank), 0);
+  const widths = Array.from({ length: maxRank + 1 }, () => 100);
+  for (const node of nodes) {
+    if (node.width > widths[node.rank]) widths[node.rank] = node.width;
+  }
+  const offsets: number[] = new Array(maxRank + 1).fill(0);
+  for (let rank = 1; rank <= maxRank; rank += 1) {
+    offsets[rank] = offsets[rank - 1] + widths[rank - 1] + rankGap;
+  }
+  return { widths, offsets, contentWidth: offsets[maxRank] + widths[maxRank] };
 }
 
 function presizeSubprocesses(graph: ProcessGraph, spacing: Spacing): void {
@@ -72,14 +82,63 @@ function presizeSubprocesses(graph: ProcessGraph, spacing: Spacing): void {
     if (node.subGraph.width > 0) continue;
     presizeSubprocesses(node.subGraph, spacing);
     layoutGraph(node.subGraph, 0, 0, spacing);
+    if (node.subGraph.boundaryEvents.length) placeBoundaryEvents(node.subGraph);
+    if (node.subGraph.annotations.length) placeAnnotations(node.subGraph, spacing, () => false, true);
+    if (node.subGraph.dataElements.length) placeDataElements(node.subGraph, spacing);
+    let minX = 0;
+    let minY = 0;
+    let maxX = node.subGraph.width;
+    let maxY = node.subGraph.height;
+    for (const shape of [...node.subGraph.boundaryEvents, ...node.subGraph.annotations, ...node.subGraph.dataElements]) {
+      if (!shape.bounds) continue;
+      minX = Math.min(minX, shape.bounds.x);
+      minY = Math.min(minY, shape.bounds.y);
+      maxX = Math.max(maxX, shape.bounds.x + shape.bounds.width);
+      maxY = Math.max(maxY, shape.bounds.y + shape.bounds.height);
+    }
+    if (minX < 0 || minY < 0) {
+      shiftGraph(node.subGraph, -minX, -minY);
+      maxX -= minX;
+      maxY -= minY;
+    }
+    node.subGraph.width = maxX;
+    node.subGraph.height = maxY;
     node.width = node.subGraph.width + SUBPROCESS_PADDING * 2;
     node.height = node.subGraph.height + SUBPROCESS_PADDING * 2;
   }
 }
 
+function exceptionOnlyNodes(graph: ProcessGraph, hostByBoundary: ReadonlyMap<string, string>): Set<string> {
+  if (!hostByBoundary.size) return new Set();
+  const hasIncoming = new Set<string>();
+  const normalTargets = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    hasIncoming.add(edge.targetId);
+    if (hostByBoundary.has(edge.sourceId)) continue;
+    const targets = normalTargets.get(edge.sourceId) ?? [];
+    targets.push(edge.targetId);
+    normalTargets.set(edge.sourceId, targets);
+  }
+  const roots = graph.nodes.filter((node) => !hasIncoming.has(node.id)).map((node) => node.id);
+  if (!roots.length) return new Set();
+  const normalReachable = new Set<string>(roots);
+  const queue = [...roots];
+  while (queue.length) {
+    const current = queue.pop()!;
+    for (const next of normalTargets.get(current) ?? []) {
+      if (!normalReachable.has(next)) {
+        normalReachable.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return new Set(graph.nodes.filter((node) => !normalReachable.has(node.id)).map((node) => node.id));
+}
+
 function layoutGraph(graph: ProcessGraph, x: number, y: number, spacing: Spacing): void {
   presizeSubprocesses(graph, spacing);
   const boundaryEvents = boundaryEventsByHost(graph);
+  const hostByBoundary = new Map(graph.boundaryEvents.map((event) => [event.id, event.hostId]));
   for (const node of graph.nodes) {
     const attached = boundaryEvents.get(node.id);
     if (attached && attached.length > 1) {
@@ -88,12 +147,31 @@ function layoutGraph(graph: ProcessGraph, x: number, y: number, spacing: Spacing
     }
   }
   const nodeIds = new Set(graph.nodes.map((n) => n.id));
-  const rankEdges = graph.edges.filter((e) => nodeIds.has(e.sourceId) && nodeIds.has(e.targetId));
+  const rankEdges: LayoutEdge[] = [];
+  const boundaryEdgeProxies: Array<{ edge: LayoutEdge; proxy: LayoutEdge }> = [];
+  for (const edge of graph.edges) {
+    const sourceId = hostByBoundary.get(edge.sourceId) ?? edge.sourceId;
+    const targetId = hostByBoundary.get(edge.targetId) ?? edge.targetId;
+    if (!nodeIds.has(sourceId) || !nodeIds.has(targetId)) continue;
+    if (sourceId === edge.sourceId && targetId === edge.targetId) {
+      rankEdges.push(edge);
+    } else {
+      const proxy = { ...edge, sourceId, targetId };
+      rankEdges.push(proxy);
+      boundaryEdgeProxies.push({ edge, proxy });
+    }
+  }
   assignRanks(graph.nodes, rankEdges);
-  const maxRank = graph.nodes.reduce((maximum, node) => Math.max(maximum, node.rank), 0);
-  const nodeColumnWidth = columnWidth(graph.nodes);
-  const stepX = nodeColumnWidth + spacing.rankGap;
-  const contentWidth = maxRank * stepX + nodeColumnWidth + spacing.paddingX * 2;
+  for (const { edge, proxy } of boundaryEdgeProxies) edge.backward = proxy.backward;
+  const exceptionOnly = exceptionOnlyNodes(graph, hostByBoundary);
+  const sortColumn = (nodes: LayoutNode[]): void => {
+    nodes.sort((a, b) =>
+      Number(exceptionOnly.has(a.id)) - Number(exceptionOnly.has(b.id))
+      || a.order - b.order
+      || compareIds(a.id, b.id));
+  };
+  const { widths: rankWidths, offsets: rankOffsets, contentWidth: ranksWidth } = rankLayout(graph.nodes, spacing.rankGap);
+  const contentWidth = ranksWidth + spacing.paddingX * 2;
 
   if (!graph.lanes.length) {
     const byRank = new Map<number, LayoutNode[]>();
@@ -110,13 +188,13 @@ function layoutGraph(graph: ProcessGraph, x: number, y: number, spacing: Spacing
     const poolOffset = graph.participant ? POOL_HEADER : 0;
     const contentX = x + poolOffset + spacing.paddingX;
     for (const [rank, nodes] of byRank) {
-      nodes.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+      sortColumn(nodes);
       const totalHeight = nodes.reduce((total, node) => total + node.height, 0)
         + Math.max(0, nodes.length - 1) * spacing.nodeGap;
       let nodeY = y + (contentHeight - totalHeight) / 2;
       for (const node of nodes) {
         node.bounds = {
-          x: contentX + rank * stepX + (nodeColumnWidth - node.width) / 2,
+          x: contentX + rankOffsets[rank] + (rankWidths[rank] - node.width) / 2,
           y: nodeY,
           width: node.width,
           height: node.height,
@@ -176,13 +254,13 @@ function layoutGraph(graph: ProcessGraph, x: number, y: number, spacing: Spacing
       rankGroups.set(node.rank, group);
     }
     for (const [rank, nodes] of rankGroups) {
-      nodes.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+      sortColumn(nodes);
       const totalHeight = nodes.reduce((total, node) => total + node.height, 0)
         + Math.max(0, nodes.length - 1) * spacing.nodeGap;
       let nodeY = laneY + (height - totalHeight) / 2;
       for (const node of nodes) {
         node.bounds = {
-          x: contentX + rank * stepX + (nodeColumnWidth - node.width) / 2,
+          x: contentX + rankOffsets[rank] + (rankWidths[rank] - node.width) / 2,
           y: nodeY,
           width: node.width,
           height: node.height,
@@ -218,21 +296,28 @@ function centerX(bounds: Bounds): number {
   return bounds.x + bounds.width / 2;
 }
 
-function deduplicate(points: Point[]): Point[] {
-  return points.filter((point, index) => index === 0 || point.x !== points[index - 1].x || point.y !== points[index - 1].y);
+function segmentKey(edgeId: string, start: Point, end: Point): string {
+  const forward = start.x < end.x || (start.x === end.x && start.y <= end.y);
+  const a = forward ? start : end;
+  const b = forward ? end : start;
+  return `${edgeId}\0${a.x},${a.y}:${b.x},${b.y}`;
 }
 
-function addOccupiedSegments(edgeId: string, points: Point[], occupied: OccupiedSegment[]): void {
+function addOccupiedSegments(
+  edgeId: string,
+  points: Point[],
+  occupied: OccupiedSegment[],
+  seen: Set<string>,
+): void {
   for (let index = 1; index < points.length; index += 1) {
     const start = points[index - 1];
     const end = points[index];
     if ((start.x === end.x || start.y === end.y) && (start.x !== end.x || start.y !== end.y)) {
-      const duplicate = occupied.some((segment) => segment.edgeId === edgeId
-        && ((segment.start.x === start.x && segment.start.y === start.y
-          && segment.end.x === end.x && segment.end.y === end.y)
-          || (segment.start.x === end.x && segment.start.y === end.y
-            && segment.end.x === start.x && segment.end.y === start.y)));
-      if (!duplicate) occupied.push({ edgeId, start, end });
+      const key = segmentKey(edgeId, start, end);
+      if (!seen.has(key)) {
+        seen.add(key);
+        occupied.push({ edgeId, start, end });
+      }
     }
   }
 }
@@ -278,12 +363,12 @@ function routeSequenceEdges(
   for (const node of graph.nodes) {
     if (!node.bounds) continue;
     boundsById.set(node.id, node.bounds);
-    if (node.type.endsWith('Gateway')) gatewayBounds.set(node.id, node.bounds);
+    if (node.element.$instanceOf?.('bpmn:Gateway')) gatewayBounds.set(node.id, node.bounds);
   }
   for (const be of graph.boundaryEvents) { if (be.bounds) boundsById.set(be.id, be.bounds); }
   const boundaryHosts = new Map(graph.boundaryEvents.map((event) => [event.id, event.hostId]));
   const boundaryEventIds = new Set(boundaryHosts.keys());
-  const ports = assignEdgePorts(graph.edges, boundsById, boundaryEventIds, (edge) => {
+  const ports = assignEdgePorts(graph.edges, boundsById, (edge) => {
     const hostId = boundaryHosts.get(edge.sourceId);
     if (hostId) {
       const event = boundsById.get(edge.sourceId)!;
@@ -315,6 +400,7 @@ function routeSequenceEdges(
   });
   const obstacles = [...boundsById.values()].map((bounds) => expanded(bounds, spacing.routingClearance));
   const occupied: OccupiedSegment[] = [];
+  const occupiedKeys = new Set<string>();
   const saved = new Set<string>();
   if (partial) {
     for (const edge of graph.edges) {
@@ -322,7 +408,7 @@ function routeSequenceEdges(
       if (!points) continue;
       edge.points = points;
       saved.add(edge.id);
-      addOccupiedSegments(edge.id, points, occupied);
+      addOccupiedSegments(edge.id, points, occupied, occupiedKeys);
     }
   }
   const orderedEdges = [...graph.edges].sort((left, right) => {
@@ -336,7 +422,7 @@ function routeSequenceEdges(
     const rightTarget = boundsById.get(right.targetId)!;
     const leftDistance = Math.abs(centerX(leftTarget) - centerX(leftSource)) + Math.abs(centerY(leftTarget) - centerY(leftSource));
     const rightDistance = Math.abs(centerX(rightTarget) - centerX(rightSource)) + Math.abs(centerY(rightTarget) - centerY(rightSource));
-    return leftDistance - rightDistance || left.id.localeCompare(right.id);
+    return leftDistance - rightDistance || compareIds(left.id, right.id);
   });
 
   const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
@@ -390,7 +476,7 @@ function routeSequenceEdges(
       [...boundsById].filter(([id]) => id !== edge.sourceId && id !== edge.targetId).map(([, bounds]) => bounds)))) {
       warnRouteConflict(partial, edge.id);
     }
-    addOccupiedSegments(edge.id, edge.points, occupied);
+    addOccupiedSegments(edge.id, edge.points, occupied, occupiedKeys);
   }
 }
 
@@ -422,16 +508,17 @@ function collectGraphRoutingGeometry(
   graph: ProcessGraph,
   bounds: Bounds[],
   occupied: OccupiedSegment[],
+  occupiedKeys: Set<string>,
 ): void {
   for (const node of graph.nodes) {
     if (node.bounds) bounds.push(node.bounds);
-    if (node.subGraph) collectGraphRoutingGeometry(node.subGraph, bounds, occupied);
+    if (node.subGraph) collectGraphRoutingGeometry(node.subGraph, bounds, occupied, occupiedKeys);
   }
   for (const event of graph.boundaryEvents) { if (event.bounds) bounds.push(event.bounds); }
   for (const annotation of graph.annotations) { if (annotation.bounds) bounds.push(annotation.bounds); }
   for (const dataElement of graph.dataElements) { if (dataElement.bounds) bounds.push(dataElement.bounds); }
   for (const edge of [...graph.edges, ...graph.associations, ...graph.dataAssociations]) {
-    if (edge.points) addOccupiedSegments(edge.id, edge.points, occupied);
+    if (edge.points) addOccupiedSegments(edge.id, edge.points, occupied, occupiedKeys);
   }
 }
 
@@ -459,14 +546,15 @@ function routeMessageEdges(
     ...model.graphs.flatMap((graph) => graph.participant ? [graph.participant.id] : []),
     ...model.blackBoxParticipants.map((participant) => participant.id),
   ]);
-  const ports = assignEdgePorts(model.messageEdges, boundsById, new Set(), (edge) => {
+  const ports = assignEdgePorts(model.messageEdges, boundsById, (edge) => {
     const source = boundsById.get(edge.sourceId)!;
     const target = boundsById.get(edge.targetId)!;
     return centerY(target) >= centerY(source) ? ['bottom', 'top'] : ['top', 'bottom'];
   }, participantIds);
   const rawObstacles: Bounds[] = [];
   const occupied: OccupiedSegment[] = [];
-  for (const graph of model.graphs) collectGraphRoutingGeometry(graph, rawObstacles, occupied);
+  const occupiedKeys = new Set<string>();
+  for (const graph of model.graphs) collectGraphRoutingGeometry(graph, rawObstacles, occupied, occupiedKeys);
   const obstacles = rawObstacles.map((bounds) => expanded(bounds, spacing.routingClearance));
   const saved = new Set<string>();
   for (const edge of model.messageEdges) {
@@ -474,15 +562,15 @@ function routeMessageEdges(
     if (points) {
       edge.points = points;
       saved.add(edge.id);
-      addOccupiedSegments(edge.id, points, occupied);
+      addOccupiedSegments(edge.id, points, occupied, occupiedKeys);
       continue;
     }
     const edgePorts = ports.get(edge.id);
     if (!edgePorts) continue;
     const startStub = outsideStub(edgePorts.source, edgePorts.sourceSide, spacing.routingClearance);
     const endStub = outsideStub(edgePorts.target, edgePorts.targetSide, spacing.routingClearance);
-    if (participantIds.has(edge.sourceId)) addOccupiedSegments(edge.id, [edgePorts.source, startStub], occupied);
-    if (participantIds.has(edge.targetId)) addOccupiedSegments(edge.id, [endStub, edgePorts.target], occupied);
+    if (participantIds.has(edge.sourceId)) addOccupiedSegments(edge.id, [edgePorts.source, startStub], occupied, occupiedKeys);
+    if (participantIds.has(edge.targetId)) addOccupiedSegments(edge.id, [endStub, edgePorts.target], occupied, occupiedKeys);
   }
   const orderedEdges = [...model.messageEdges].sort((left, right) => {
     const leftSource = boundsById.get(left.sourceId);
@@ -493,7 +581,7 @@ function routeMessageEdges(
     if (!rightSource || !rightTarget) return -1;
     const leftDistance = Math.abs(centerX(leftTarget) - centerX(leftSource)) + Math.abs(centerY(leftTarget) - centerY(leftSource));
     const rightDistance = Math.abs(centerX(rightTarget) - centerX(rightSource)) + Math.abs(centerY(rightTarget) - centerY(rightSource));
-    return leftDistance - rightDistance || left.id.localeCompare(right.id);
+    return leftDistance - rightDistance || compareIds(left.id, right.id);
   });
 
   for (const edge of orderedEdges) {
@@ -518,7 +606,7 @@ function routeMessageEdges(
         overlapLengthCost: 200,
       },
     });
-    addOccupiedSegments(edge.id, edge.points, occupied);
+    addOccupiedSegments(edge.id, edge.points, occupied, occupiedKeys);
   }
 }
 
@@ -532,19 +620,45 @@ function placeDataElements(
   preserve: (id: string) => boolean = () => false,
 ): void {
   const boundsById = new Map<string, Bounds>();
-  for (const node of graph.nodes) { if (node.bounds) boundsById.set(node.id, node.bounds); }
+  const obstacles: Bounds[] = [];
+  for (const node of graph.nodes) {
+    if (node.bounds) {
+      boundsById.set(node.id, node.bounds);
+      obstacles.push(node.bounds);
+    }
+  }
+  for (const be of graph.boundaryEvents) { if (be.bounds) obstacles.push(be.bounds); }
+  for (const ann of graph.annotations) { if (ann.bounds) obstacles.push(ann.bounds); }
+  for (const de of graph.dataElements) {
+    if (preserve(de.id) && de.bounds) obstacles.push(de.bounds);
+  }
 
+  let unconnectedX = graph.participant?.bounds ? graph.participant.bounds.x + POOL_HEADER + spacing.paddingX : 50;
+  const unconnectedY = graph.participant?.bounds ? graph.participant.bounds.y + spacing.paddingY : 50;
   for (const de of graph.dataElements) {
     if (preserve(de.id)) continue;
     const hostId = de.connectedNodeIds[0];
     const hostBounds = hostId ? boundsById.get(hostId) : undefined;
-    de.bounds = {
-      x: hostBounds ? hostBounds.x + hostBounds.width / 2 - de.width / 2 : 50,
-      y: hostBounds ? Math.max(0, hostBounds.y - de.height - spacing.nodeGap) : 50,
+    const preferred: Bounds = {
+      x: hostBounds ? hostBounds.x + hostBounds.width / 2 - de.width / 2 : unconnectedX,
+      y: hostBounds ? Math.max(0, hostBounds.y - de.height - spacing.nodeGap) : unconnectedY,
       width: de.width,
       height: de.height,
     };
+    const placed = freeBounds(preferred, obstacles, spacing.nodeGap) ?? preferred;
+    de.bounds = placed;
+    obstacles.push(placed);
+    if (!hostBounds) unconnectedX = placed.x + placed.width + spacing.nodeGap;
   }
+}
+
+function nearestBorderAnchor(from: Bounds, to: Bounds): Point {
+  const dx = centerX(to) - centerX(from);
+  const dy = centerY(to) - centerY(from);
+  if (Math.abs(dx) * from.height >= Math.abs(dy) * from.width) {
+    return { x: dx >= 0 ? from.x + from.width : from.x, y: centerY(from) };
+  }
+  return { x: centerX(from), y: dy >= 0 ? from.y + from.height : from.y };
 }
 
 function routeDataAssociations(graph: ProcessGraph): void {
@@ -556,8 +670,8 @@ function routeDataAssociations(graph: ProcessGraph): void {
     const nodeBounds = boundsById.get(da.nodeId);
     const dataBounds = boundsById.get(da.dataElementId);
     if (!nodeBounds || !dataBounds) continue;
-    const nodePort = { x: centerX(nodeBounds), y: nodeBounds.y };
-    const dataPort = { x: centerX(dataBounds), y: dataBounds.y + dataBounds.height };
+    const nodePort = nearestBorderAnchor(nodeBounds, dataBounds);
+    const dataPort = nearestBorderAnchor(dataBounds, nodeBounds);
     da.points = da.direction === 'input' ? [dataPort, nodePort] : [nodePort, dataPort];
   }
 }
@@ -566,14 +680,48 @@ function placeAnnotations(
   graph: ProcessGraph,
   spacing: Spacing,
   preserve: (id: string) => boolean = () => false,
+  allowNegative = false,
 ): void {
   const boundsById = new Map<string, Bounds>();
-  for (const node of graph.nodes) { if (node.bounds) boundsById.set(node.id, node.bounds); }
-  for (const be of graph.boundaryEvents) { if (be.bounds) boundsById.set(be.id, be.bounds); }
-  for (const de of graph.dataElements) { if (de.bounds) boundsById.set(de.id, de.bounds); }
+  const obstacles: Bounds[] = [];
+  for (const node of graph.nodes) {
+    if (node.bounds) {
+      boundsById.set(node.id, node.bounds);
+      obstacles.push(node.bounds);
+    }
+  }
+  for (const be of graph.boundaryEvents) {
+    if (be.bounds) {
+      boundsById.set(be.id, be.bounds);
+      obstacles.push(be.bounds);
+    }
+  }
+  for (const de of graph.dataElements) {
+    if (de.bounds) {
+      boundsById.set(de.id, de.bounds);
+      obstacles.push(de.bounds);
+    }
+  }
+
+  const laneById = new Map(graph.lanes.map((lane) => [lane.id, lane]));
+  const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
+  const laneBoundsByNodeId = new Map<string, Bounds>();
+  if (leaves.length) {
+    for (const node of graph.nodes) {
+      const leafBounds = effectiveLeaf(node, leaves, laneById).bounds;
+      if (leafBounds) laneBoundsByNodeId.set(node.id, leafBounds);
+    }
+  }
 
   const rightEdge = graph.nodes.reduce((max, n) => n.bounds ? Math.max(max, n.bounds.x + n.bounds.width) : max, 50);
   let annotationY = graph.participant?.bounds?.y ?? (graph.nodes[0]?.bounds?.y ?? 50);
+  const placedAnnotations: Bounds[] = [];
+  for (const ann of graph.annotations) {
+    if (preserve(ann.id) && ann.bounds) {
+      placedAnnotations.push(ann.bounds);
+      obstacles.push(ann.bounds);
+    }
+  }
 
   for (const ann of graph.annotations) {
     if (preserve(ann.id)) {
@@ -581,13 +729,39 @@ function placeAnnotations(
       continue;
     }
     const connectedBounds = ann.connectedNodeId ? boundsById.get(ann.connectedNodeId) : undefined;
-    ann.bounds = {
-      x: rightEdge + spacing.rankGap,
-      y: connectedBounds ? centerY(connectedBounds) - ann.height / 2 : annotationY,
-      width: ann.width,
-      height: ann.height,
-    };
-    annotationY += ann.height + spacing.nodeGap;
+    if (connectedBounds) {
+      const hostLane = ann.connectedNodeId ? laneBoundsByNodeId.get(ann.connectedNodeId) : undefined;
+      const gap = spacing.nodeGap;
+      const candidates: Bounds[] = [
+        { x: centerX(connectedBounds) - ann.width / 2, y: connectedBounds.y - ann.height - gap, width: ann.width, height: ann.height },
+        { x: centerX(connectedBounds) - ann.width / 2, y: connectedBounds.y + connectedBounds.height + gap, width: ann.width, height: ann.height },
+        { x: connectedBounds.x + connectedBounds.width + gap, y: centerY(connectedBounds) - ann.height / 2, width: ann.width, height: ann.height },
+        { x: connectedBounds.x - ann.width - gap, y: centerY(connectedBounds) - ann.height / 2, width: ann.width, height: ann.height },
+      ];
+      const clear = (candidate: Bounds): boolean => !obstacles.some((other) => overlaps(other, candidate));
+      const inView = (candidate: Bounds): boolean => allowNegative || (candidate.x >= 0 && candidate.y >= 0);
+      const chosen = (hostLane ? candidates.find((c) => contains(hostLane, c) && clear(c)) : undefined)
+        ?? candidates.find((c) => inView(c) && clear(c))
+        ?? (hostLane ? freeBounds(candidates[0], obstacles, gap, hostLane) : undefined)
+        ?? freeBounds({ ...candidates[0], x: allowNegative ? candidates[0].x : Math.max(0, candidates[0].x), y: allowNegative ? candidates[0].y : Math.max(0, candidates[0].y) }, obstacles, gap)
+        ?? candidates[0];
+      ann.bounds = chosen;
+      placedAnnotations.push(chosen);
+      obstacles.push(chosen);
+      continue;
+    }
+
+    let y = annotationY;
+    let candidate: Bounds = { x: rightEdge + spacing.rankGap, y, width: ann.width, height: ann.height };
+    let blocker: Bounds | undefined;
+    while ((blocker = placedAnnotations.find((other) => overlaps(other, candidate)))) {
+      y = blocker.y + blocker.height + spacing.nodeGap;
+      candidate = { ...candidate, y };
+    }
+    ann.bounds = candidate;
+    placedAnnotations.push(candidate);
+    obstacles.push(candidate);
+    annotationY = Math.max(annotationY, candidate.y + candidate.height + spacing.nodeGap);
   }
 }
 
@@ -603,8 +777,8 @@ function routeAssociations(graph: ProcessGraph): void {
     const target = boundsById.get(assoc.targetId);
     if (!source || !target) continue;
     assoc.points = [
-      { x: source.x + source.width, y: centerY(source) },
-      { x: target.x, y: centerY(target) },
+      nearestBorderAnchor(source, target),
+      nearestBorderAnchor(target, source),
     ];
   }
 }
@@ -683,12 +857,19 @@ function placeGroups(graph: ProcessGraph, preserve: (id: string) => boolean = ()
   const boundsById = new Map<string, Bounds>();
   for (const node of graph.nodes) { if (node.bounds) boundsById.set(node.id, node.bounds); }
 
+  let emptyGroupIndex = 0;
   for (const group of graph.groups) {
     if (preserve(group.id)) continue;
     const memberBounds = (group.memberNodeIds.length
       ? group.memberNodeIds.map((id) => boundsById.get(id)).filter((b): b is Bounds => !!b)
       : [...boundsById.values()]);
-    if (!memberBounds.length) continue;
+    if (!memberBounds.length) {
+      const originX = graph.participant?.bounds?.x ?? 50;
+      const originY = (graph.participant?.bounds?.y ?? 50) + emptyGroupIndex * 100;
+      group.bounds = { x: originX, y: originY, width: 120, height: 80 };
+      emptyGroupIndex += 1;
+      continue;
+    }
     const extent = memberBounds.reduce((result, bounds) => ({
       left: Math.min(result.left, bounds.x),
       top: Math.min(result.top, bounds.y),
@@ -748,15 +929,19 @@ function placeBoundaryEventsDeep(graph: ProcessGraph): void {
   }
 }
 
-function routeDeep(graph: ProcessGraph, spacing: Spacing, vertical: boolean): void {
-  placeAnnotations(graph, spacing);
-  placeDataElements(graph, spacing);
+function routeDeep(graph: ProcessGraph, spacing: Spacing, vertical: boolean, isSubgraph = false): void {
+  const preservePlaced = (id: string): boolean => isSubgraph && (
+    graph.annotations.some((a) => a.id === id && !!a.bounds)
+    || graph.dataElements.some((d) => d.id === id && !!d.bounds)
+  );
+  placeAnnotations(graph, spacing, preservePlaced);
+  placeDataElements(graph, spacing, preservePlaced);
   routeSequenceEdges(graph, spacing, vertical);
   routeAssociations(graph);
   routeDataAssociations(graph);
   placeGroups(graph);
   for (const node of graph.nodes) {
-    if (node.subGraph) routeDeep(node.subGraph, spacing, vertical);
+    if (node.subGraph) routeDeep(node.subGraph, spacing, vertical, true);
   }
 }
 
@@ -826,7 +1011,7 @@ export function layoutModel(model: LayoutModel, options: LayoutOptions, deferRou
     if (diff !== 0) return diff;
     const aId = a.kind === 'graph' ? (a.graph.participant?.id ?? '') : a.participant.id;
     const bId = b.kind === 'graph' ? (b.graph.participant?.id ?? '') : b.participant.id;
-    return aId.localeCompare(bId);
+    return compareIds(aId, bId);
   });
 
   if (!model.collaboration) {
@@ -842,11 +1027,12 @@ export function layoutModel(model: LayoutModel, options: LayoutOptions, deferRou
     }
     const blackBoxWidth = Math.max(maxWidth, 300);
 
-    // Second pass: stack collaboration participants at their declared order.
+    // Second pass: stack collaboration participants at their declared order without re-running layoutGraph.
     let y = 50;
     for (const item of items) {
       if (item.kind === 'graph') {
-        layoutGraph(item.graph, 50, y, spacing);
+        shiftGraph(item.graph, 0, y);
+        if (item.graph.participant?.bounds) item.graph.participant.bounds.y += y;
         y += item.graph.height + spacing.poolGap;
       } else {
         item.participant.bounds = { x: 50, y, width: blackBoxWidth, height: BLACK_BOX_PARTICIPANT_HEIGHT };
@@ -1018,6 +1204,83 @@ function placePartialLanes(graph: ProcessGraph, layout: PartialLayout, container
   return shifts;
 }
 
+function fitGeneratedInContainer(
+  entries: Array<{ node: LayoutNode; preferred: Bounds }>,
+  area: Bounds,
+  header: number,
+  spacing: Spacing,
+): void {
+  if (!entries.length || area.width <= 0 || area.height <= 0) return;
+  const maxWidth = entries.reduce((max, item) => Math.max(max, item.preferred.width), 0);
+  const innerLeft = area.width > header + maxWidth ? area.x + header : area.x;
+  const innerRight = area.x + area.width;
+  const availW = innerRight - innerLeft;
+
+  const minX = entries.reduce((min, item) => Math.min(min, item.preferred.x), Number.POSITIVE_INFINITY);
+  const maxX = entries.reduce((max, item) => Math.max(max, item.preferred.x + item.preferred.width), Number.NEGATIVE_INFINITY);
+  const spanX = maxX - minX;
+  if (minX < innerLeft || maxX > innerRight) {
+    if (spanX <= availW) {
+      const pad = Math.min(spacing.paddingX / 2, Math.max(0, (availW - spanX) / 2));
+      let dx = 0;
+      if (maxX > innerRight - pad) dx = (innerRight - pad) - maxX;
+      if (minX + dx < innerLeft + pad) dx = (innerLeft + pad) - minX;
+      for (const item of entries) item.preferred.x += dx;
+    } else {
+      const byRank = new Map<number, Array<{ node: LayoutNode; preferred: Bounds }>>();
+      for (const item of entries) {
+        const group = byRank.get(item.node.rank) ?? [];
+        group.push(item);
+        byRank.set(item.node.rank, group);
+      }
+      const ranks = [...byRank.keys()].sort((a, b) => a - b);
+      const colWidths = ranks.map((rank) => byRank.get(rank)!.reduce((max, item) => Math.max(max, item.preferred.width), 0));
+      const totalWidth = colWidths.reduce((sum, width) => sum + width, 0);
+      if (ranks.length === 1) {
+        for (const item of byRank.get(ranks[0])!) {
+          item.preferred.x = innerLeft + Math.max(0, (availW - item.preferred.width) / 2);
+        }
+      } else if (totalWidth <= availW) {
+        const gap = (availW - totalWidth) / (ranks.length - 1);
+        let cursor = innerLeft;
+        for (let index = 0; index < ranks.length; index += 1) {
+          const width = colWidths[index];
+          for (const item of byRank.get(ranks[index])!) {
+            item.preferred.x = cursor + (width - item.preferred.width) / 2;
+          }
+          cursor += width + gap;
+        }
+      } else {
+        const usableSpan = Math.max(0, availW - colWidths[colWidths.length - 1]);
+        for (let index = 0; index < ranks.length; index += 1) {
+          const x = innerLeft + usableSpan * index / (ranks.length - 1);
+          for (const item of byRank.get(ranks[index])!) item.preferred.x = x;
+        }
+      }
+    }
+  }
+
+  const minY = entries.reduce((min, item) => Math.min(min, item.preferred.y), Number.POSITIVE_INFINITY);
+  const maxY = entries.reduce((max, item) => Math.max(max, item.preferred.y + item.preferred.height), Number.NEGATIVE_INFINITY);
+  const spanY = maxY - minY;
+  if (minY < area.y || maxY > area.y + area.height) {
+    if (spanY <= area.height) {
+      const pad = Math.min(spacing.paddingY / 2, Math.max(0, (area.height - spanY) / 2));
+      let dy = 0;
+      if (maxY > area.y + area.height - pad) dy = (area.y + area.height - pad) - maxY;
+      if (minY + dy < area.y + pad) dy = (area.y + pad) - minY;
+      for (const item of entries) item.preferred.y += dy;
+    } else {
+      const sorted = [...entries].sort((a, b) => a.preferred.y - b.preferred.y || a.node.order - b.node.order);
+      const scale = (area.height - sorted[sorted.length - 1].preferred.height) / Math.max(1, sorted[sorted.length - 1].preferred.y - sorted[0].preferred.y);
+      const baseY = sorted[0].preferred.y;
+      for (const item of sorted) {
+        item.preferred.y = area.y + Math.max(0, (item.preferred.y - baseY) * Math.max(0, scale));
+      }
+    }
+  }
+}
+
 function refreshPartialGraph(graph: ProcessGraph, layout: PartialLayout, container = graph.participant?.bounds): void {
   const { savedBounds, spacing, vertical } = layout;
   const preserve = (id: string): boolean => !!savedBounds(id);
@@ -1026,7 +1289,8 @@ function refreshPartialGraph(graph: ProcessGraph, layout: PartialLayout, contain
   const leaves = graph.lanes.filter((lane) => !lane.childIds.length);
   const artifacts = [...graph.annotations, ...graph.dataElements];
   const placed = fixedBounds([...graph.nodes, ...artifacts], savedBounds);
-  for (const node of graph.nodes) {
+
+  const plans = graph.nodes.map((node) => {
     const previous = node.bounds!;
     const lane = leaves.length ? effectiveLeaf(node, leaves, laneById) : undefined;
     const shift = lane && laneShifts.get(lane.id);
@@ -1035,6 +1299,32 @@ function refreshPartialGraph(graph: ProcessGraph, layout: PartialLayout, contain
     for (let ancestor = lane; ancestor; ancestor = ancestor.parentId ? laneById.get(ancestor.parentId) : undefined) {
       area = intersection(area, ancestor.bounds);
     }
+    return { node, previous, lane, preferred, area };
+  });
+
+  // Fit generated nodes together per container so clamping preserves topological rank order.
+  const generatedByContainer = new Map<string, { area: Bounds; header: number; items: Array<{ node: LayoutNode; preferred: Bounds }> }>();
+  for (const plan of plans) {
+    if (placed.has(plan.node.id) || !plan.area) continue;
+    const key = plan.lane?.id ?? '';
+    const bucket = generatedByContainer.get(key) ?? {
+      area: plan.area,
+      header: plan.lane ? LANE_HEADER : (graph.participant && plan.area === container ? POOL_HEADER : 0),
+      items: [],
+    };
+    bucket.items.push(plan);
+    generatedByContainer.set(key, bucket);
+  }
+  for (const bucket of generatedByContainer.values()) {
+    fitGeneratedInContainer(bucket.items, bucket.area, bucket.header, spacing);
+  }
+
+  plans.sort((a, b) =>
+    Number(!placed.has(a.node.id)) - Number(!placed.has(b.node.id))
+    || a.node.rank - b.node.rank
+    || a.node.order - b.node.order
+    || compareIds(a.node.id, b.node.id));
+  for (const { node, previous, preferred, area } of plans) {
     node.bounds = placePartialBounds(node.id, preferred, placed, layout, area);
     if (node.subGraph) {
       shiftGraphDeep(node.subGraph, node.bounds.x - previous.x, node.bounds.y - previous.y);

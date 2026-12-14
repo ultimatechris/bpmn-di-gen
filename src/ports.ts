@@ -1,3 +1,4 @@
+import { compareIds } from './compare-ids.js';
 import type { LayoutEdge } from './model.js';
 import type { Bounds, Point } from './types.js';
 
@@ -25,18 +26,11 @@ function pointOnSide(bounds: Bounds, side: PortSide, offset: number): Point {
   return { x: bounds.x + bounds.width / 2 + offset, y: bounds.y + bounds.height };
 }
 
-function preferredSides(edge: LayoutEdge, boundaryEventIds: Set<string>): [PortSide, PortSide] {
-  if (boundaryEventIds.has(edge.sourceId)) return ['bottom', edge.backward ? 'top' : 'left'];
-  if (edge.backward) return ['top', 'top'];
-  return ['right', 'left'];
-}
-
 /** Assigns separate deterministic ports to every edge sharing a node side. */
 export function assignEdgePorts(
   edges: LayoutEdge[],
   boundsById: Map<string, Bounds>,
-  boundaryEventIds: Set<string> = new Set(),
-  selectSides: (edge: LayoutEdge) => [PortSide, PortSide] = (edge) => preferredSides(edge, boundaryEventIds),
+  selectSides: (edge: LayoutEdge) => [PortSide, PortSide],
   projectedNodeIds: ReadonlySet<string> = new Set(),
 ): Map<string, EdgePorts> {
   const assignments: PortAssignment[] = [];
@@ -79,8 +73,8 @@ export function assignEdgePorts(
   const offsets = new Map<string, number>();
   for (const group of groups.values()) {
     group.sort((left, right) => left.remoteCoordinate - right.remoteCoordinate
-      || left.edge.id.localeCompare(right.edge.id)
-      || left.endpoint.localeCompare(right.endpoint));
+      || compareIds(left.edge.id, right.edge.id)
+      || compareIds(left.endpoint, right.endpoint));
     const bounds = boundsById.get(group[0].nodeId)!;
     const verticalSide = group[0].side === 'left' || group[0].side === 'right';
     const available = Math.max(0, (verticalSide ? bounds.height : bounds.width) - 20);

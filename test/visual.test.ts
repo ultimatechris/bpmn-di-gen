@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { layoutBpmn } from '../src/index.js';
 
 describe('visual regression baselines', () => {
-  it('matches reviewed Phase 3 layouts', async () => {
+  it('matches baseline layouts', async () => {
     const browser = await firefox.launch({ headless: true });
     try {
       const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 });

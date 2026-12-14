@@ -19,10 +19,18 @@ function collectIds(value: any, ids: Set<string>): void {
   }
 }
 
-function uniqueId(base: string, used: Set<string>): string {
-  let id = base;
-  let suffix = 2;
-  while (used.has(id)) id = `${base}_${suffix++}`;
+function uniqueId(base: string, used: Set<string>, counters: Map<string, number>): string {
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let suffix = counters.get(base) ?? 2;
+  let id = `${base}_${suffix}`;
+  while (used.has(id)) {
+    suffix += 1;
+    id = `${base}_${suffix}`;
+  }
+  counters.set(base, suffix + 1);
   used.add(id);
   return id;
 }
@@ -37,6 +45,7 @@ function waypoint(moddle: BpmnModdle, point: Point): any {
 
 export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, options: LayoutOptions): void {
   const used = new Set<string>();
+  const counters = new Map<string, number>();
   collectIds(model.definitions, used);
   let planeElements: any[] = [];
   const diagrams: any[] = [];
@@ -44,10 +53,10 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
   const createDiagram = (planeElement: any): void => {
     planeElements = [];
     const diagram = moddle.create('bpmndi:BPMNDiagram', {
-      id: uniqueId('BPMNDiagram_AutoLayout', used),
+      id: uniqueId('BPMNDiagram_AutoLayout', used, counters),
     });
     diagram.plane = moddle.create('bpmndi:BPMNPlane', {
-      id: uniqueId('BPMNPlane_AutoLayout', used),
+      id: uniqueId('BPMNPlane_AutoLayout', used, counters),
       bpmnElement: planeElement,
       planeElement: planeElements,
     });
@@ -56,7 +65,7 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
 
   const addShape = (element: any, bounds: Bounds, extra: Record<string, unknown> = {}): void => {
     planeElements.push(moddle.create('bpmndi:BPMNShape', {
-      id: uniqueId(`${element.id}_di`, used),
+      id: uniqueId(`${element.id}_di`, used, counters),
       bpmnElement: element,
       bounds: dcBounds(moddle, bounds),
       ...extra,
@@ -64,7 +73,7 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
   };
   const addEdge = (element: any, points: Point[], labelBounds?: Bounds): void => {
     planeElements.push(moddle.create('bpmndi:BPMNEdge', {
-      id: uniqueId(`${element.id}_di`, used),
+      id: uniqueId(`${element.id}_di`, used, counters),
       bpmnElement: element,
       waypoint: points.map((point) => waypoint(moddle, point)),
       ...(labelBounds && { label: moddle.create('bpmndi:BPMNLabel', { bounds: dcBounds(moddle, labelBounds) }) }),
@@ -80,7 +89,7 @@ export function writeDiagramInterchange(moddle: BpmnModdle, model: LayoutModel, 
         addShape(node.element, node.bounds!, { isExpanded: true });
         emitGraph(node.subGraph, isHorizontal);
       } else {
-        const extra = node.type.endsWith('SubProcess') ? { isExpanded: false } : {};
+        const extra = node.element.$instanceOf?.('bpmn:SubProcess') ? { isExpanded: false } : {};
         addShape(node.element, node.bounds!, extra);
       }
     }

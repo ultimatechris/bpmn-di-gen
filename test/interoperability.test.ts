@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { firefox, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { layoutBpmn, type DiPolicy } from '../src/index.js';
+import { layoutBpmn, type LayoutOptions } from '../src/index.js';
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const directions = ['left-to-right', 'top-to-bottom'] as const;
@@ -16,7 +16,8 @@ const importCases: Array<{
   flowLabels?: Record<string, string>;
   clearEndCaption?: { flowId: string; endId: string };
   separateLabels?: [string, string];
-  diPolicy?: DiPolicy;
+  diPolicy?: LayoutOptions['diPolicy'];
+  spacing?: LayoutOptions['spacing'];
 }> = [
   {
     name: 'a standalone process with a loop',
@@ -74,6 +75,16 @@ const importCases: Array<{
     requiredIds: ['Task_Main', 'Boundary_Err', 'Task_Handle', 'SF3', 'End_Error'],
   },
   {
+    name: 'annotations, data references, and a group',
+    fixture: 'artifacts.bpmn',
+    requiredIds: ['Ann_Validate', 'Assoc_Validate', 'DataRef_Order', 'DataStore_CRM', 'Group_Core'],
+  },
+  {
+    name: 'a collaboration with an expanded subprocess and timer',
+    fixture: 'future-constructs.bpmn',
+    requiredIds: ['Participant_Customer', 'Message_Request', 'SubProcess_Handle', 'SubTask', 'Boundary_Timer'],
+  },
+  {
     name: 'completed partial DI',
     fixture: 'partial-di.bpmn',
     requiredIds: partialDiIds,
@@ -86,6 +97,13 @@ const importCases: Array<{
     requiredIds: partialDiIds,
     flowLabels: { Flow_StartToTask: 'Review', Flow_TaskToEnd: 'Complete' },
     diPolicy: 'repair',
+  },
+  {
+    name: 'the README purchase order repair',
+    fixture: '../../docs/examples/order-approval-partial.bpmn',
+    requiredIds: ['Lane_Buyer', 'Lane_Requester', 'ReadComments', 'ReviseOrder', 'Order_Resubmit'],
+    diPolicy: 'repair',
+    spacing: 'compact',
   },
 ];
 
@@ -106,9 +124,9 @@ describe('bpmn-js interoperability', () => {
 
   describe.each(directions)('%s layout', (direction) => {
     it.each(importCases)('imports $name without warnings', async (testCase) => {
-      const { fixture, requiredIds, diPolicy, flowLabels = {}, clearEndCaption, separateLabels } = testCase;
+      const { fixture, requiredIds, diPolicy, spacing, flowLabels = {}, clearEndCaption, separateLabels } = testCase;
       const input = await readFile(join(fixtures, fixture), 'utf8');
-      const { xml, metrics } = await layoutBpmn(input, { direction, diPolicy });
+      const { xml, metrics } = await layoutBpmn(input, { direction, diPolicy, spacing });
       const imported = await page.evaluate(async ({ bpmnXml, flowIds, clearEndCaption, separateLabels }) => {
         const Viewer = (window as any).BpmnJS;
         const viewer = new Viewer({ container: '#canvas' });

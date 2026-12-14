@@ -1,4 +1,4 @@
-import { validBounds, validWaypoints } from './geometry.js';
+import { MAX_SAVED_COORDINATE, validBounds, validWaypoints } from './geometry.js';
 import type { Bounds, Point } from './types.js';
 
 export interface ExistingDiElement {
@@ -21,13 +21,15 @@ export function readExistingDi(definitions: any): Map<string, ExistingDiElement>
       if (element.$type === 'bpmndi:BPMNShape') {
         const shape: ExistingDiElement = {};
         if (typeof element.isExpanded === 'boolean') shape.isExpanded = element.isExpanded;
-        if (validBounds(element.bounds)) shape.bounds = copyBounds(element.bounds);
-        if (shape.bounds || shape.isExpanded !== undefined) result.set(elementId, shape);
+        if (validBounds(element.bounds, MAX_SAVED_COORDINATE)) shape.bounds = copyBounds(element.bounds);
+        if (shape.bounds || shape.isExpanded !== undefined) {
+          result.set(elementId, { ...result.get(elementId), ...shape });
+        }
       } else if (element.$type === 'bpmndi:BPMNEdge') {
         const points: Point[] = (element.waypoint ?? []).map((wp: any) => ({ x: wp.x, y: wp.y }));
         const edge: ExistingDiElement = {};
-        if (validWaypoints(points)) edge.points = points;
-        if (validBounds(element.label?.bounds)) edge.labelBounds = copyBounds(element.label.bounds);
+        if (validWaypoints(points, MAX_SAVED_COORDINATE)) edge.points = points;
+        if (validBounds(element.label?.bounds, MAX_SAVED_COORDINATE)) edge.labelBounds = copyBounds(element.label.bounds);
         if (edge.points || edge.labelBounds) result.set(elementId, { ...result.get(elementId), ...edge });
       }
     }

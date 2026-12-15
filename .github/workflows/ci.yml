@@ -73,6 +73,10 @@ jobs:
         if: matrix.typecheck-and-audit
         run: npm run typecheck
 
+      - name: Type-check and build web tool
+        if: matrix.typecheck-and-audit
+        run: npm run typecheck:web && npm run web:build
+
       - name: Audit production dependencies
         if: matrix.typecheck-and-audit
         run: npm audit --omit=dev --package-lock-only

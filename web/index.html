@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Browser interface for bpmn-di-gen. Generates BPMN 2.0 Diagram Interchange layouts client-side.">
+  <meta name="theme-color" content="#f5f4f8">
+  <title>bpmn-di-gen</title>
+  <link rel="icon" href="assets/github-avatar.webp">
+</head>
+<body>
+  <div class="drop-overlay" id="drop-overlay" hidden aria-hidden="true">
+    <div class="drop-card">
+      <p class="drop-title">Drop a <code>.bpmn</code> or <code>.xml</code> file</p>
+      <p class="drop-sub">Opens locally in this tab.</p>
+    </div>
+  </div>
+
+  <div class="page">
+    <header class="masthead">
+      <div class="brand">
+        <a class="handle" href="https://ultimatechris.github.io/">@ultimatechris</a>
+        <span class="slash" aria-hidden="true">/</span>
+        <span class="tool-name">bpmn-di-gen</span>
+        <span class="version-tag" id="app-version"></span>
+      </div>
+      <nav class="site-nav" aria-label="Links">
+        <a href="https://www.npmjs.com/package/bpmn-di-gen" target="_blank" rel="noreferrer">npm <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/ultimatechris/bpmn-di-gen" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <section class="intro-band" aria-labelledby="page-heading">
+      <div>
+        <h1 id="page-heading">bpmn-di-gen<span class="punctuation">.</span></h1>
+        <p class="subtitle">Upload, drop, or paste BPMN 2.0 XML to generate Diagram Interchange (DI) coordinates in your browser. Files stay on your machine.</p>
+      </div>
+      <div class="source-actions">
+        <label class="field-inline" for="example-select">
+          <span class="field-label">Example</span>
+          <select id="example-select" aria-label="Load example BPMN diagram"></select>
+        </label>
+        <input id="file-input" type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden>
+        <button type="button" class="btn primary" id="upload-btn">Upload .bpmn</button>
+      </div>
+    </section>
+
+    <section class="controls-bar" aria-label="Layout options">
+      <div class="control-group">
+        <span class="control-label" id="lbl-direction">Direction</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="lbl-direction" data-option="direction">
+          <button type="button" role="radio" aria-checked="true" data-value="left-to-right">Left → Right</button>
+          <button type="button" role="radio" aria-checked="false" data-value="top-to-bottom">Top → Bottom</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label" id="lbl-spacing">Spacing</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="lbl-spacing" data-option="spacing">
+          <button type="button" role="radio" aria-checked="false" data-value="compact">Compact</button>
+          <button type="button" role="radio" aria-checked="true" data-value="normal">Normal</button>
+          <button type="button" role="radio" aria-checked="false" data-value="spacious">Spacious</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <span class="control-label" id="lbl-policy">DI policy</span>
+        <div class="segmented" role="radiogroup" aria-labelledby="lbl-policy" data-option="diPolicy">
+          <button type="button" role="radio" aria-checked="true" data-value="replace" title="Generate fresh DI for every element">Replace</button>
+          <button type="button" role="radio" aria-checked="false" data-value="complete" title="Keep existing DI and place missing elements only">Complete</button>
+          <button type="button" role="radio" aria-checked="false" data-value="repair" title="Keep valid existing DI and fix missing or overlapping elements">Repair</button>
+        </div>
+      </div>
+
+      <div class="control-group pins-group">
+        <label class="control-label" for="pins-input">Pins</label>
+        <div class="pins-wrap">
+          <input id="pins-input" type="text" placeholder="ReviewOrder, CheckTerms" autocomplete="off" spellcheck="false">
+          <button type="button" class="icon-clear" id="pins-clear" hidden aria-label="Clear pinned IDs" title="Clear pinned IDs">×</button>
+        </div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section class="panel canvas-panel" aria-label="Diagram preview">
+        <div class="panel-header">
+          <div class="panel-header-left">
+            <div class="segmented compact" role="tablist" aria-label="Diagram view">
+              <button type="button" role="tab" aria-selected="true" id="view-after">After</button>
+              <button type="button" role="tab" aria-selected="false" id="view-before">Before</button>
+            </div>
+            <span class="status-badge" id="check-badge" data-status="idle">Checking…</span>
+          </div>
+
+          <div class="panel-header-right">
+            <div class="zoom-controls" aria-label="Canvas zoom">
+              <button type="button" class="btn-icon" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+              <button type="button" class="btn-icon fit-btn" id="zoom-fit" title="Fit diagram to view">Fit</button>
+              <button type="button" class="btn-icon" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+            </div>
+            <button type="button" class="btn secondary small" id="download-svg">SVG</button>
+            <button type="button" class="btn primary small" id="download-bpmn">Download .bpmn</button>
+          </div>
+        </div>
+
+        <div class="canvas-stage">
+          <div id="diagram-canvas" class="diagram-canvas" aria-label="Interactive BPMN diagram"></div>
+
+          <div id="canvas-empty" class="canvas-message" hidden>
+            <p class="canvas-message-title" id="canvas-empty-title"></p>
+            <p class="canvas-message-body" id="canvas-empty-body"></p>
+            <div class="canvas-message-actions" id="canvas-empty-actions" hidden>
+              <button type="button" class="btn secondary small" id="canvas-empty-action"></button>
+            </div>
+          </div>
+
+          <div id="selection-chip" class="selection-chip" hidden>
+            <span class="selection-type" id="selection-type"></span>
+            <code class="selection-id" id="selection-id"></code>
+            <button type="button" class="chip-action" id="selection-pin-btn">Pin</button>
+            <button type="button" class="chip-close" id="selection-close" aria-label="Dismiss selection">×</button>
+          </div>
+        </div>
+
+        <div class="metrics-bar" id="metrics-bar" aria-live="polite">
+          <div class="metric"><span class="metric-label">Shapes</span><strong id="m-shapes">—</strong></div>
+          <div class="metric"><span class="metric-label">Edges</span><strong id="m-edges">—</strong></div>
+          <div class="metric"><span class="metric-label">Lanes</span><strong id="m-lanes">—</strong></div>
+          <div class="metric"><span class="metric-label">Pools</span><strong id="m-pools">—</strong></div>
+          <div class="metric"><span class="metric-label">Size</span><strong id="m-size">—</strong></div>
+          <div class="metric"><span class="metric-label">Back-edges</span><strong id="m-back">—</strong></div>
+          <div class="metric"><span class="metric-label">Time</span><strong id="m-time">—</strong></div>
+        </div>
+      </section>
+
+      <section class="panel code-panel" aria-label="XML and diagnostics">
+        <div class="panel-header">
+          <div class="tabs" role="tablist" aria-label="Inspector tabs">
+            <button type="button" role="tab" aria-selected="true" id="tab-input" data-tab="input">Input XML</button>
+            <button type="button" role="tab" aria-selected="false" id="tab-output" data-tab="output">Output XML</button>
+            <button type="button" role="tab" aria-selected="false" id="tab-diagnostics" data-tab="diagnostics">
+              Diagnostics <span class="count-pill" id="diag-count" hidden>0</span>
+            </button>
+          </div>
+          <div class="panel-header-right">
+            <button type="button" class="btn secondary small" id="copy-xml">Copy input</button>
+          </div>
+        </div>
+
+        <div class="tab-body" id="pane-input" role="tabpanel" aria-labelledby="tab-input">
+          <div class="editor-meta">
+            <span id="input-filename" class="mono-muted">order-approval-partial.bpmn</span>
+            <div class="editor-meta-right">
+              <span id="input-size" class="mono-muted"></span>
+              <button type="button" class="btn-link" id="clear-input">Clear</button>
+            </div>
+          </div>
+          <textarea
+            id="xml-input"
+            class="xml-editor"
+            spellcheck="false"
+            aria-label="Input BPMN 2.0 XML"
+            placeholder="Paste BPMN 2.0 XML or drop a .bpmn file onto this page."
+          ></textarea>
+        </div>
+
+        <div class="tab-body" id="pane-output" role="tabpanel" aria-labelledby="tab-output" hidden>
+          <div class="editor-meta">
+            <span id="output-filename" class="mono-muted">order-approval-partial-layouted.bpmn</span>
+            <span id="output-size" class="mono-muted"></span>
+          </div>
+          <textarea
+            id="xml-output"
+            class="xml-editor readonly"
+            readonly
+            spellcheck="false"
+            aria-label="Generated BPMN 2.0 XML"
+          ></textarea>
+        </div>
+
+        <div class="tab-body diagnostics-pane" id="pane-diagnostics" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
+          <div id="diagnostics-list" class="diagnostics-list"></div>
+        </div>
+
+        <div class="cli-bar">
+          <span class="cli-label">CLI</span>
+          <code id="cli-command" class="cli-command"></code>
+          <button type="button" class="btn-inline" id="copy-cli">Copy</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>
+        Rendered with <a href="https://bpmn.io/toolkit/bpmn-js/" target="_blank" rel="noreferrer">bpmn-js</a>
+        <span class="sep" aria-hidden="true">·</span>
+        parsed with <a href="https://github.com/bpmn-io/bpmn-moddle" target="_blank" rel="noreferrer">bpmn-moddle</a>
+        &amp; <a href="https://github.com/lddubeau/saxes" target="_blank" rel="noreferrer">saxes</a>
+        <span class="sep" aria-hidden="true">·</span>
+        type in <a href="https://vercel.com/font" target="_blank" rel="noreferrer">Geist</a>
+      </p>
+      <p>
+        <a href="./THIRD-PARTY-LICENSES.txt">Third-party licenses</a>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href="https://github.com/ultimatechris/bpmn-di-gen/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT</a>
+        <span class="sep" aria-hidden="true">·</span>
+        <a href="https://ultimatechris.github.io/">ultimatechris.github.io</a>
+      </p>
+    </footer>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

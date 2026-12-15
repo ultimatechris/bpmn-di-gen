@@ -1,17 +1,27 @@
 import type { Bounds, Point } from './types.js';
 
-export function validBounds(bounds: Bounds | undefined): bounds is Bounds {
-  return !!bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)
-    && Number.isFinite(bounds.width) && Number.isFinite(bounds.height)
-    && bounds.width > 0 && bounds.height > 0;
+// Reserve headroom below Number.MAX_SAFE_INTEGER so routing stubs, margins, and centers stay exact.
+export const MAX_SAVED_COORDINATE = 1e12;
+export const MAX_COORDINATE = 1e13;
+
+function usableCoordinate(value: number, limit: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= limit;
 }
 
-export function validWaypoints(points: readonly Point[]): boolean {
+export function validBounds(bounds: Bounds | undefined, limit = MAX_COORDINATE): bounds is Bounds {
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) return false;
+  const right = bounds.x + bounds.width;
+  const bottom = bounds.y + bounds.height;
+  return [bounds.x, bounds.y, bounds.width, bounds.height, right, bottom].every((value) => usableCoordinate(value, limit))
+    && right > bounds.x && bottom > bounds.y;
+}
+
+export function validWaypoints(points: readonly Point[], limit = MAX_COORDINATE): boolean {
   if (points.length < 2) return false;
   const start = points[0];
   let hasLength = false;
   for (const point of points) {
-    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+    if (!usableCoordinate(point.x, limit) || !usableCoordinate(point.y, limit)) return false;
     if (point.x !== start.x || point.y !== start.y) hasLength = true;
   }
   return hasLength;

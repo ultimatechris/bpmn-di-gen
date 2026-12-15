@@ -1,20 +1,8 @@
-import { readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import BpmnModdle from 'bpmn-moddle';
 import { describe, expect, it } from 'vitest';
+import { overlaps } from '../src/geometry.js';
 import { layoutBpmn } from '../src/index.js';
-
-const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
-const directions = ['left-to-right', 'top-to-bottom'] as const;
-
-async function fixture(name: string): Promise<string> {
-  return readFile(join(fixtures, name), 'utf8');
-}
-
-async function parse(xml: string): Promise<any> {
-  return (await new BpmnModdle().fromXML(xml)).rootElement;
-}
+import { directions, fixture, inside, parse, planeElements, shapeMap } from './helpers.js';
 
 async function semanticXml(xml: string): Promise<string> {
   const moddle = new BpmnModdle();
@@ -23,27 +11,6 @@ async function semanticXml(xml: string): Promise<string> {
   // Compare normalized BPMN while allowing layout to replace the diagrams.
   rootElement.diagrams = [];
   return (await moddle.toXML(rootElement, { format: true })).xml;
-}
-
-function planeElements(definitions: any): any[] {
-  return definitions.diagrams[0].plane.planeElement;
-}
-
-function shapeMap(definitions: any): Map<string, any> {
-  return new Map(planeElements(definitions)
-    .filter((element) => element.$type === 'bpmndi:BPMNShape')
-    .map((element) => [element.bpmnElement.id, element]));
-}
-
-function inside(inner: any, outer: any): boolean {
-  return inner.x >= outer.x && inner.y >= outer.y
-    && inner.x + inner.width <= outer.x + outer.width
-    && inner.y + inner.height <= outer.y + outer.height;
-}
-
-function overlaps(a: any, b: any): boolean {
-  return a.x < b.x + b.width && a.x + a.width > b.x
-    && a.y < b.y + b.height && a.y + a.height > b.y;
 }
 
 describe.each(directions)('semantic round-trip in %s layout', (direction) => {
@@ -56,10 +23,21 @@ describe.each(directions)('semantic round-trip in %s layout', (direction) => {
     'boundary-events.bpmn',
     'artifacts.bpmn',
     'future-constructs.bpmn',
+    'order-approval-loop.bpmn',
+    'incident-subprocess-loop.bpmn',
   ])('preserves the BPMN model in %s', async (name) => {
     const input = await fixture(name);
     const { xml } = await layoutBpmn(input, { direction });
     expect(await semanticXml(xml)).toBe(await semanticXml(input));
+    expect((await layoutBpmn(input, { direction })).xml).toBe(xml);
+  });
+
+  it('preserves the model in the documented purchase-order repair', async () => {
+    const input = await fixture('../../docs/examples/order-approval-partial.bpmn');
+    const options = { direction, diPolicy: 'repair', spacing: 'compact' } as const;
+    const { xml } = await layoutBpmn(input, options);
+    expect(await semanticXml(xml)).toBe(await semanticXml(input));
+    expect((await layoutBpmn(input, options)).xml).toBe(xml);
   });
 
   it.each(['complete', 'repair'] as const)('preserves the BPMN model with partial DI under %s', async (diPolicy) => {
@@ -404,7 +382,35 @@ describe('boundary events', () => {
     expect(shapes.has('Task_Main')).toBe(true);
     const beBounds = shapes.get('Boundary_Err').bounds;
     const taskBounds = shapes.get('Task_Main').bounds;
+    const handleBounds = shapes.get('Task_Handle').bounds;
+    const happyBounds = shapes.get('End_Happy').bounds;
+    const errorEndBounds = shapes.get('End_Error').bounds;
     expect(beBounds.y + beBounds.height / 2).toBeGreaterThanOrEqual(taskBounds.y + taskBounds.height - 2);
+    // Downstream exception branch ranks after its host and sits below the happy path.
+    expect(handleBounds.x).toBeGreaterThan(taskBounds.x + taskBounds.width);
+    expect(errorEndBounds.x).toBeGreaterThan(handleBounds.x + handleBounds.width);
+    expect(handleBounds.y).toBeGreaterThan(happyBounds.y);
+  });
+
+  it('ranks boundary-event retry cycles downstream of the host activity', async () => {
+    const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:be-retry">
+      <bpmn:process id="P">
+        <bpmn:startEvent id="S" />
+        <bpmn:task id="Call" />
+        <bpmn:boundaryEvent id="Timeout" attachedToRef="Call" />
+        <bpmn:task id="Retry" />
+        <bpmn:endEvent id="Done" />
+        <bpmn:sequenceFlow id="F1" sourceRef="S" targetRef="Call" />
+        <bpmn:sequenceFlow id="F2" sourceRef="Call" targetRef="Done" />
+        <bpmn:sequenceFlow id="F3" sourceRef="Timeout" targetRef="Retry" />
+        <bpmn:sequenceFlow id="F4" sourceRef="Retry" targetRef="Call" />
+      </bpmn:process>
+    </bpmn:definitions>`;
+    const result = await layoutBpmn(xml);
+    const shapes = shapeMap(await parse(result.xml));
+    expect(shapes.get('Retry').bounds.x).toBeGreaterThan(shapes.get('Call').bounds.x + shapes.get('Call').bounds.width);
+    expect(shapes.get('Retry').bounds.y).toBeGreaterThan(shapes.get('Done').bounds.y);
+    expect(result.metrics.backwardEdgeCount).toBe(1);
   });
 });
 
@@ -646,12 +652,17 @@ describe('artifacts fixture', () => {
     const subBounds = shapes.get('SubProc_Fulfill').bounds;
     expect(inside(shapes.get('Sub_Pack').bounds, subBounds)).toBe(true);
 
-    // annotation shape
+    // annotation shape sits adjacent to Task_Validate rather than at the far right edge
     expect(shapes.has('Ann_Validate')).toBe(true);
+    const validateBounds = shapes.get('Task_Validate').bounds;
+    const annBounds = shapes.get('Ann_Validate').bounds;
+    expect(annBounds.x).toBeLessThan(subBounds.x);
+    expect(overlaps(validateBounds, annBounds)).toBe(false);
 
-    // data object and data store
+    // data object and data store do not overlap
     expect(shapes.has('DataRef_Order')).toBe(true);
     expect(shapes.has('DataStore_CRM')).toBe(true);
+    expect(overlaps(shapes.get('DataRef_Order').bounds, shapes.get('DataStore_CRM').bounds)).toBe(false);
 
     // group shape encompasses core nodes
     expect(shapes.has('Group_Core')).toBe(true);
@@ -662,5 +673,76 @@ describe('artifacts fixture', () => {
     // association edge
     const edges = planeElements(definitions).filter((e: any) => e.$type === 'bpmndi:BPMNEdge');
     expect(edges.map((e: any) => e.bpmnElement.id)).toContain('Assoc_Validate');
+  });
+
+  it('keeps subprocess annotations inside their subprocess and supports Transaction subprocesses', async () => {
+    const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:sub">
+      <bpmn:process id="P">
+        <bpmn:startEvent id="Start" />
+        <bpmn:transaction id="Tx">
+          <bpmn:task id="Inner" />
+          <bpmn:textAnnotation id="Note"><bpmn:text>Important</bpmn:text></bpmn:textAnnotation>
+          <bpmn:association id="Assoc" sourceRef="Inner" targetRef="Note" />
+        </bpmn:transaction>
+        <bpmn:endEvent id="End" />
+        <bpmn:sequenceFlow id="F1" sourceRef="Start" targetRef="Tx" />
+        <bpmn:sequenceFlow id="F2" sourceRef="Tx" targetRef="End" />
+      </bpmn:process>
+    </bpmn:definitions>`;
+    const result = await layoutBpmn(xml);
+    expect(result.diagnostics).toEqual([]);
+    const shapes = shapeMap(await parse(result.xml));
+    expect(shapes.get('Tx').isExpanded).toBe(true);
+    expect(inside(shapes.get('Inner').bounds, shapes.get('Tx').bounds)).toBe(true);
+    expect(inside(shapes.get('Note').bounds, shapes.get('Tx').bounds)).toBe(true);
+  });
+
+  it('scales nested subprocess widths linearly when each level has a sibling task', async () => {
+    let body = '<bpmn:task id="Leaf" />';
+    for (let depth = 45; depth >= 1; depth -= 1) {
+      body = `<bpmn:subProcess id="S_${depth}">${body}</bpmn:subProcess>`
+        + `<bpmn:task id="T_${depth}" />`
+        + `<bpmn:sequenceFlow id="F_${depth}" sourceRef="S_${depth}" targetRef="T_${depth}" />`;
+    }
+    const xml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:nested">
+      <bpmn:process id="P">${body}</bpmn:process></bpmn:definitions>`;
+    const result = await layoutBpmn(xml);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.metrics.width).toBeLessThan(50_000);
+  });
+
+  it('keeps nested subprocess artifacts inside their own container and separates collaboration data elements', async () => {
+    const nested = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:nest-art">
+      <bpmn:process id="P">
+        <bpmn:subProcess id="O">
+          <bpmn:dataStoreReference id="DO" />
+          <bpmn:subProcess id="M">
+            <bpmn:dataStoreReference id="DM" />
+            <bpmn:subProcess id="I">
+              <bpmn:task id="TI" />
+              <bpmn:textAnnotation id="AI"><bpmn:text>Inner note</bpmn:text></bpmn:textAnnotation>
+              <bpmn:association id="AssocI" sourceRef="TI" targetRef="AI" />
+            </bpmn:subProcess>
+          </bpmn:subProcess>
+        </bpmn:subProcess>
+      </bpmn:process>
+    </bpmn:definitions>`;
+    const nestedShapes = shapeMap(await parse((await layoutBpmn(nested)).xml));
+    expect(inside(nestedShapes.get('AI').bounds, nestedShapes.get('I').bounds)).toBe(true);
+    expect(inside(nestedShapes.get('I').bounds, nestedShapes.get('M').bounds)).toBe(true);
+    expect(inside(nestedShapes.get('M').bounds, nestedShapes.get('O').bounds)).toBe(true);
+
+    const collab = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:col-art">
+      <bpmn:collaboration id="C">
+        <bpmn:participant id="P1" processRef="Proc1" />
+        <bpmn:participant id="P2" processRef="Proc2" />
+      </bpmn:collaboration>
+      <bpmn:process id="Proc1"><bpmn:task id="T1" /><bpmn:dataObjectReference id="D1" /></bpmn:process>
+      <bpmn:process id="Proc2"><bpmn:task id="T2" /><bpmn:dataObjectReference id="D2" /></bpmn:process>
+    </bpmn:definitions>`;
+    const collabShapes = shapeMap(await parse((await layoutBpmn(collab)).xml));
+    expect(overlaps(collabShapes.get('D1').bounds, collabShapes.get('D2').bounds)).toBe(false);
+    expect(inside(collabShapes.get('D1').bounds, collabShapes.get('P1').bounds)).toBe(true);
+    expect(inside(collabShapes.get('D2').bounds, collabShapes.get('P2').bounds)).toBe(true);
   });
 });

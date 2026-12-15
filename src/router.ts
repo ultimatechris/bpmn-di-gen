@@ -74,51 +74,99 @@ const DEFAULTS: RouterCosts = {
   maxVisitedStates: 600_000,
 };
 
-// A tiny stable heap keeps A* tie-breaking independent of object iteration order.
+// A flat parallel-array heap avoids per-relaxation object allocations while keeping A* tie-breaking deterministic.
 class MinHeap {
-  private readonly values: HeapEntry[] = [];
+  private readonly fs: number[] = [];
+  private readonly gs: number[] = [];
+  private readonly states: number[] = [];
 
   get size(): number {
-    return this.values.length;
+    return this.states.length;
   }
 
-  push(value: HeapEntry): void {
-    let index = this.values.length;
-    this.values.push(value);
+  push(f: number, g: number, state: number): void {
+    let index = this.states.length;
+    this.fs.push(f);
+    this.gs.push(g);
+    this.states.push(state);
     while (index > 0) {
       const parent = (index - 1) >> 1;
-      if (!less(value, this.values[parent])) break;
-      this.values[index] = this.values[parent];
+      if (!lessValues(f, g, state, this.fs[parent], this.gs[parent], this.states[parent])) break;
+      this.fs[index] = this.fs[parent];
+      this.gs[index] = this.gs[parent];
+      this.states[index] = this.states[parent];
       index = parent;
     }
-    this.values[index] = value;
+    this.fs[index] = f;
+    this.gs[index] = g;
+    this.states[index] = state;
   }
 
-  pop(): HeapEntry | undefined {
-    const first = this.values[0];
-    const last = this.values.pop();
-    if (!last || this.values.length === 0) return first;
+  popInto(target: HeapEntry): boolean {
+    const length = this.states.length;
+    if (length === 0) return false;
+    target.f = this.fs[0];
+    target.g = this.gs[0];
+    target.state = this.states[0];
+    const lastF = this.fs.pop()!;
+    const lastG = this.gs.pop()!;
+    const lastState = this.states.pop()!;
+    const nextLength = length - 1;
+    if (nextLength === 0) return true;
 
     let index = 0;
     while (true) {
       const left = index * 2 + 1;
-      if (left >= this.values.length) break;
+      if (left >= nextLength) break;
       const right = left + 1;
       let child = left;
-      if (right < this.values.length && less(this.values[right], this.values[left])) child = right;
-      if (!less(this.values[child], last)) break;
-      this.values[index] = this.values[child];
+      if (right < nextLength
+        && lessValues(this.fs[right], this.gs[right], this.states[right], this.fs[left], this.gs[left], this.states[left])) {
+        child = right;
+      }
+      if (!lessValues(this.fs[child], this.gs[child], this.states[child], lastF, lastG, lastState)) break;
+      this.fs[index] = this.fs[child];
+      this.gs[index] = this.gs[child];
+      this.states[index] = this.states[child];
       index = child;
     }
-    this.values[index] = last;
-    return first;
+    this.fs[index] = lastF;
+    this.gs[index] = lastG;
+    this.states[index] = lastState;
+    return true;
   }
 }
 
-function less(a: HeapEntry, b: HeapEntry): boolean {
-  if (a.f !== b.f) return a.f < b.f;
-  if (a.g !== b.g) return a.g < b.g;
-  return a.state < b.state;
+function lessValues(af: number, ag: number, aState: number, bf: number, bg: number, bState: number): boolean {
+  if (af !== bf) return af < bf;
+  if (ag !== bg) return ag < bg;
+  return aState < bState;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function lowerBound(values: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (values[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBound(values: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (values[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function finitePoint(point: Point): boolean {
@@ -329,6 +377,40 @@ function fallbackRoute(
   return assemble(request, best);
 }
 
+function segmentTouchesOccupied(a: Point, b: Point, occupied: readonly OccupiedSegment[]): boolean {
+  const candidateAxis = axis(a, b);
+  const minX = Math.min(a.x, b.x);
+  const maxX = Math.max(a.x, b.x);
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  for (const segment of occupied) {
+    const occupiedAxis = axis(segment.start, segment.end);
+    if (candidateAxis === occupiedAxis) {
+      const collinear = candidateAxis === 1 ? a.y === segment.start.y : a.x === segment.start.x;
+      if (!collinear) continue;
+      const overlap = candidateAxis === 1
+        ? intervalsOverlap(a.x, b.x, segment.start.x, segment.end.x)
+        : intervalsOverlap(a.y, b.y, segment.start.y, segment.end.y);
+      if (overlap > EPSILON) return true;
+    } else if (candidateAxis === 1 && occupiedAxis === 2) {
+      if (segment.start.x >= minX - EPSILON
+        && segment.start.x <= maxX + EPSILON
+        && a.y >= Math.min(segment.start.y, segment.end.y) - EPSILON
+        && a.y <= Math.max(segment.start.y, segment.end.y) + EPSILON) return true;
+    } else if (candidateAxis === 2 && occupiedAxis === 1) {
+      if (segment.start.y >= minY - EPSILON
+        && segment.start.y <= maxY + EPSILON
+        && a.x >= Math.min(segment.start.x, segment.end.x) - EPSILON
+        && a.x <= Math.max(segment.start.x, segment.end.x) + EPSILON) return true;
+    }
+  }
+  return false;
+}
+
+function pointInRect(point: Point, rect: Rect): boolean {
+  return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+}
+
 /** Route one edge against expanded shape obstacles and edges routed before it. */
 export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   if (![request.startPort, request.startStub, request.endStub, request.endPort].every(finitePoint)) {
@@ -338,8 +420,34 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   const costs = normalizedCosts(request.options);
   const obstacles = normalizeObstacles(request.obstacles);
   const occupied = usableSegments(request.edgeId, request.occupiedSegments);
-  const xs = new Set<number>([request.startStub.x, request.endStub.x]);
-  const ys = new Set<number>([request.startStub.y, request.endStub.y]);
+  const startAxis = axis(request.startPort, request.startStub);
+  const endAxis = axis(request.endStub, request.endPort);
+  const areaRect: Rect | undefined = request.area ? {
+    left: request.area.x,
+    top: request.area.y,
+    right: request.area.x + request.area.width,
+    bottom: request.area.y + request.area.height,
+  } : undefined;
+
+  // Fast path: a straight, axis-aligned segment between stubs with zero obstacle hits and zero
+  // occupied contacts achieves the exact theoretical lower bound (Manhattan distance, 0 bends/crossings/overlaps).
+  if (!areaRect || (pointInRect(request.startStub, areaRect) && pointInRect(request.endStub, areaRect))) {
+    if (samePoint(request.startStub, request.endStub)
+      && (startAxis === 0 || endAxis === 0 || startAxis === endAxis)) {
+      return assemble(request, [request.startStub]);
+    }
+    const directAxis = axis(request.startStub, request.endStub);
+    if (directAxis !== 0
+      && (startAxis === 0 || startAxis === directAxis)
+      && (endAxis === 0 || endAxis === directAxis)
+      && segmentObstacleHits(request.startStub, request.endStub, obstacles) === 0
+      && !segmentTouchesOccupied(request.startStub, request.endStub, occupied)) {
+      return assemble(request, [request.startStub, request.endStub]);
+    }
+  }
+
+  const xs = new Set<number>([normalizeZero(request.startStub.x), normalizeZero(request.endStub.x)]);
+  const ys = new Set<number>([normalizeZero(request.startStub.y), normalizeZero(request.endStub.y)]);
 
   for (const obstacle of obstacles) {
     addCoordinate(xs, obstacle.left);
@@ -368,12 +476,7 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   const allX = [...xs];
   const allY = [...ys];
   const margin = Math.max(costs.outerMargin, costs.trackSeparation * 2, 1);
-  const outer: Rect = request.area ? {
-    left: request.area.x,
-    top: request.area.y,
-    right: request.area.x + request.area.width,
-    bottom: request.area.y + request.area.height,
-  } : {
+  const outer: Rect = areaRect ?? {
     left: Math.min(...allX) - margin,
     right: Math.max(...allX) + margin,
     top: Math.min(...allY) - margin,
@@ -393,6 +496,14 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
 
   const xIndex = coordinateIndex(xValues);
   const yIndex = coordinateIndex(yValues);
+  const startXi = xIndex.get(normalizeZero(request.startStub.x));
+  const startYi = yIndex.get(normalizeZero(request.startStub.y));
+  const targetXi = xIndex.get(normalizeZero(request.endStub.x));
+  const targetYi = yIndex.get(normalizeZero(request.endStub.y));
+  if (startXi === undefined || startYi === undefined || targetXi === undefined || targetYi === undefined) {
+    return fallbackRoute(request, obstacles, occupied, costs, outer);
+  }
+
   const blocked = new Uint8Array(nodeCount);
   const horizontalBlocked = new Uint8Array(Math.max(0, (nx - 1) * ny));
   const verticalBlocked = new Uint8Array(Math.max(0, nx * (ny - 1)));
@@ -402,22 +513,30 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   const verticalTrack = new Uint16Array(nodeCount);
 
   // Obstacle boundaries are legal tracks; only rectangle interiors are forbidden.
+  // Binary-searching the sorted coordinate arrays restricts rasterization to each obstacle's span.
   for (const obstacle of obstacles) {
-    for (let yi = 0; yi < ny; yi += 1) {
-      const y = yValues[yi];
-      if (!interior(y, obstacle.top, obstacle.bottom)) continue;
-      for (let xi = 0; xi < nx; xi += 1) {
-        if (interior(xValues[xi], obstacle.left, obstacle.right)) blocked[yi * nx + xi] = 1;
+    const yStart = upperBound(yValues, obstacle.top + EPSILON);
+    const yEnd = lowerBound(yValues, obstacle.bottom - EPSILON);
+    const xStart = upperBound(xValues, obstacle.left + EPSILON);
+    const xEnd = lowerBound(xValues, obstacle.right - EPSILON);
+    const hxStart = Math.max(0, xStart - 1);
+    const hxEnd = Math.min(nx - 1, xEnd);
+    for (let yi = yStart; yi < yEnd; yi += 1) {
+      const rowOffset = yi * nx;
+      for (let xi = xStart; xi < xEnd; xi += 1) {
+        blocked[rowOffset + xi] = 1;
       }
-      for (let xi = 0; xi < nx - 1; xi += 1) {
+      const hRowOffset = yi * (nx - 1);
+      for (let xi = hxStart; xi < hxEnd; xi += 1) {
         if (intervalsOverlap(xValues[xi], xValues[xi + 1], obstacle.left, obstacle.right) > EPSILON) {
-          horizontalBlocked[yi * (nx - 1) + xi] = 1;
+          horizontalBlocked[hRowOffset + xi] = 1;
         }
       }
     }
-    for (let xi = 0; xi < nx; xi += 1) {
-      if (!interior(xValues[xi], obstacle.left, obstacle.right)) continue;
-      for (let yi = 0; yi < ny - 1; yi += 1) {
+    const vyStart = Math.max(0, yStart - 1);
+    const vyEnd = Math.min(ny - 1, yEnd);
+    for (let xi = xStart; xi < xEnd; xi += 1) {
+      for (let yi = vyStart; yi < vyEnd; yi += 1) {
         if (intervalsOverlap(yValues[yi], yValues[yi + 1], obstacle.top, obstacle.bottom) > EPSILON) {
           verticalBlocked[yi * nx + xi] = 1;
         }
@@ -428,27 +547,37 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   // Rasterizing occupied segments makes transition scoring O(1) during A*.
   for (const segment of occupied) {
     if (axis(segment.start, segment.end) === 1) {
-      const yi = yIndex.get(segment.start.y);
+      const yi = yIndex.get(normalizeZero(segment.start.y));
       if (yi === undefined) continue;
       const minimum = Math.min(segment.start.x, segment.end.x);
       const maximum = Math.max(segment.start.x, segment.end.x);
-      for (let xi = 0; xi < nx; xi += 1) {
-        if (xValues[xi] >= minimum - EPSILON && xValues[xi] <= maximum + EPSILON) horizontalTrack[yi * nx + xi] += 1;
+      const xTrackStart = lowerBound(xValues, minimum - EPSILON);
+      const xTrackEnd = upperBound(xValues, maximum + EPSILON);
+      const rowOffset = yi * nx;
+      for (let xi = xTrackStart; xi < xTrackEnd; xi += 1) {
+        horizontalTrack[rowOffset + xi] += 1;
       }
-      for (let xi = 0; xi < nx - 1; xi += 1) {
+      const hxStart = Math.max(0, upperBound(xValues, minimum + EPSILON) - 1);
+      const hxEnd = Math.min(nx - 1, lowerBound(xValues, maximum - EPSILON));
+      const hRowOffset = yi * (nx - 1);
+      for (let xi = hxStart; xi < hxEnd; xi += 1) {
         if (intervalsOverlap(xValues[xi], xValues[xi + 1], minimum, maximum) > EPSILON) {
-          horizontalOverlap[yi * (nx - 1) + xi] += 1;
+          horizontalOverlap[hRowOffset + xi] += 1;
         }
       }
     } else {
-      const xi = xIndex.get(segment.start.x);
+      const xi = xIndex.get(normalizeZero(segment.start.x));
       if (xi === undefined) continue;
       const minimum = Math.min(segment.start.y, segment.end.y);
       const maximum = Math.max(segment.start.y, segment.end.y);
-      for (let yi = 0; yi < ny; yi += 1) {
-        if (yValues[yi] >= minimum - EPSILON && yValues[yi] <= maximum + EPSILON) verticalTrack[yi * nx + xi] += 1;
+      const yTrackStart = lowerBound(yValues, minimum - EPSILON);
+      const yTrackEnd = upperBound(yValues, maximum + EPSILON);
+      for (let yi = yTrackStart; yi < yTrackEnd; yi += 1) {
+        verticalTrack[yi * nx + xi] += 1;
       }
-      for (let yi = 0; yi < ny - 1; yi += 1) {
+      const vyStart = Math.max(0, upperBound(yValues, minimum + EPSILON) - 1);
+      const vyEnd = Math.min(ny - 1, lowerBound(yValues, maximum - EPSILON));
+      for (let yi = vyStart; yi < vyEnd; yi += 1) {
         if (intervalsOverlap(yValues[yi], yValues[yi + 1], minimum, maximum) > EPSILON) {
           verticalOverlap[yi * nx + xi] += 1;
         }
@@ -456,15 +585,13 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
     }
   }
 
-  const startNode = yIndex.get(request.startStub.y)! * nx + xIndex.get(request.startStub.x)!;
-  const targetNode = yIndex.get(request.endStub.y)! * nx + xIndex.get(request.endStub.x)!;
+  const startNode = startYi * nx + startXi;
+  const targetNode = targetYi * nx + targetXi;
   // Several flows may intentionally fan out from the same stub.
   horizontalTrack[startNode] = 0;
   verticalTrack[startNode] = 0;
   horizontalTrack[targetNode] = 0;
   verticalTrack[targetNode] = 0;
-  const startAxis = axis(request.startPort, request.startStub);
-  const endAxis = axis(request.endStub, request.endPort);
   const stateCount = nodeCount * 3;
   const distances = new Float64Array(stateCount);
   distances.fill(Number.POSITIVE_INFINITY);
@@ -473,11 +600,11 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
   const startState = startNode * 3 + startAxis;
   distances[startState] = 0;
   const heap = new MinHeap();
-  heap.push({
-    f: heuristic(request.startStub.x, request.startStub.y, request.endStub, costs.lengthCost),
-    g: 0,
-    state: startState,
-  });
+  heap.push(
+    heuristic(request.startStub.x, request.startStub.y, request.endStub, costs.lengthCost),
+    0,
+    startState,
+  );
 
   let visited = 0;
   let bestState = -1;
@@ -503,11 +630,11 @@ export function routeOrthogonal(request: OrthogonalRouteRequest): Point[] {
     previous[nextState] = fromState;
     const x = xValues[toNode % nx];
     const y = yValues[Math.floor(toNode / nx)];
-    heap.push({ f: nextCost + heuristic(x, y, request.endStub, costs.lengthCost), g: nextCost, state: nextState });
+    heap.push(nextCost + heuristic(x, y, request.endStub, costs.lengthCost), nextCost, nextState);
   };
 
-  while (heap.size > 0 && visited < costs.maxVisitedStates) {
-    const current = heap.pop()!;
+  const current: HeapEntry = { f: 0, g: 0, state: 0 };
+  while (visited < costs.maxVisitedStates && heap.popInto(current)) {
     if (current.g > distances[current.state] + EPSILON) continue;
     if (current.f > bestCost + EPSILON) break;
     visited += 1;

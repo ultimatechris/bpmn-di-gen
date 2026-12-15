@@ -1,15 +1,10 @@
-import { readFile } from 'node:fs/promises';
 import BpmnModdle from 'bpmn-moddle';
 import { describe, expect, it } from 'vitest';
 import { layoutBpmn, type DiPolicy } from '../src/index.js';
 import type { Bounds, Point } from '../src/types.js';
+import { directions, fixture } from './helpers.js';
 
-const directions = ['left-to-right', 'top-to-bottom'] as const;
 const savedLabel = { x: 165, y: 165, width: 54, height: 18 };
-
-function fixture(name: string): Promise<string> {
-  return readFile(new URL(`./fixtures/${name}.bpmn`, import.meta.url), 'utf8');
-}
 
 async function plane(xml: string): Promise<any[]> {
   const { rootElement, warnings } = await new BpmnModdle().fromXML(xml);

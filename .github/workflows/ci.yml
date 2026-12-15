@@ -2,45 +2,142 @@ name: CI
 
 on:
   push:
+    branches:
+      - master
   pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  # Every Node.js/OS leg runs all unit, CLI, DI, layout, routing, and error tests
+  # plus the clean-tarball package check. The browser-only bpmn-js import suite
+  # runs once in `browser-interop`: it renders the output of the deterministic,
+  # pure-JS layout in Firefox, so repeating it (and its apt-get system deps) on
+  # every leg adds runner time without adding coverage. The typecheck/audit and
+  # bpmn-python checks ride on short legs instead of paying for their own runner.
   test:
-    name: Node.js ${{ matrix.node-version }}
-    runs-on: windows-latest
+    name: Node.js ${{ matrix.node-version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22]
+        include:
+          - os: ubuntu-latest
+            node-version: 22
+            typecheck-and-audit: true
+          - os: ubuntu-latest
+            node-version: 24
+            python-import: true
+          - os: ubuntu-latest
+            node-version: 26
+          - os: windows-latest
+            node-version: 24
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Set up Python
+        if: matrix.python-import
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: test/interoperability/requirements.txt
 
-      - name: Install Firefox
-        run: npx playwright install firefox
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install bpmn-python
+        if: matrix.python-import
+        run: python -m pip install -r test/interoperability/requirements.txt
+
+      - name: Type-check source and tests
+        if: matrix.typecheck-and-audit
+        run: npm run typecheck
+
+      - name: Type-check and build web tool
+        if: matrix.typecheck-and-audit
+        run: npm run typecheck:web && npm run web:build
+
+      - name: Audit production dependencies
+        if: matrix.typecheck-and-audit
+        run: npm audit --omit=dev --package-lock-only
+
+      - name: Audit all lockfile dependencies (moderate+)
+        if: matrix.typecheck-and-audit
+        run: npm audit --package-lock-only --audit-level=moderate
 
       - name: Build package
         run: npm run build
 
-      - name: Run portable test suite
-        run: npm run test:ci
+      - name: Run portable test suite (without browser)
+        run: npm run test:node
 
-      - name: Verify package contents
-        run: npm pack --dry-run
+      - name: Verify clean package install
+        run: npm run test:package
+
+      - name: Import the compatibility corpus with bpmn-python
+        if: matrix.python-import
+        run: npm run test:interop:python
+
+  browser-interop:
+    name: bpmn-js import (Firefox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Resolve Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Firefox
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-firefox-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Firefox
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" = "true" ]; then
+            npx playwright install-deps firefox
+          else
+            npx playwright install --with-deps firefox
+          fi
+
+      - name: Import layouts with bpmn-js in Firefox
+        run: npm run test:browser

@@ -50,15 +50,16 @@ how to check a model, generate DI when needed, and consume the diagnostics.
 
 ## 1.0.0 compatibility commitment
 
-Document the public contract for `layoutBpmn`, its options and return value,
-diagnostic codes, and CLI flags and exit statuses. State the supported Node.js
-versions and DI policies. The same input and options should produce the same XML
-within a release. Generated coordinates may evolve as layout quality improves.
+The [compatibility contract](compatibility.md) documents `layoutBpmn`, CLI
+flags and exit statuses, supported Node.js versions, and DI preservation rules.
+The test suite checks that the same input and options produce the same XML.
+Generated coordinates may evolve as layout quality improves.
 
 Tag 1.0.0 when all of the following are true.
 
 - The compatibility corpus passes structural and round-trip checks in CI, and
-  its documented examples import into `bpmn-js` and one independent BPMN importer.
+  the fixtures and README example import into `bpmn-js` and `bpmn-python` in
+  both directions. [Corpus and checks](comparison-and-corpus.md#10-compatibility-corpus)
 - The support matrix matches the tested constructs, preservation rules, and
   diagnostics. The README shows installation, CLI and API usage, and one way to
   report a reproducible layout bug.
@@ -66,8 +67,9 @@ Tag 1.0.0 when all of the following are true.
   the dependency audit pass, and the changelog describes the stable contract and
   any migration steps from 0.x.
 
-Batch related changes and ship urgent fixes when they are ready. During 0.x, use
-a minor bump for a new capability or an intentional compatibility break, and
-describe migration steps where they apply. Follow the
-[tag-based release process](../README.md#releasing) and use
-[Semantic Versioning](https://semver.org/) for the published contract.
+Batch related changes and ship urgent fixes when they are ready. From 1.0
+onward, follow [Semantic Versioning](https://semver.org/) for the published
+contract: use patch releases for compatible fixes, minor releases for backward-
+compatible additions, and major releases for breaking contract changes with
+documented migration steps. Follow the
+[tag-based release process](../README.md#releasing).

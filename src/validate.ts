@@ -81,5 +81,33 @@ export function validateGeneratedDefinitions(definitions: any): void {
   if (!diagrams.length || diagrams.some((diagram: any) => !diagram.plane)) {
     diagnostics.unshift({ severity: 'error', code: 'MISSING_DIAGRAM', message: 'Generated BPMN has no diagram plane.' });
   }
+  for (const diagram of diagrams) {
+    const plane = diagram.plane;
+    if (!plane) continue;
+    const owner = plane.bpmnElement;
+    if (!owner?.id || !['Process', 'Collaboration', 'SubProcess'].some((type) => owner.$instanceOf?.(`bpmn:${type}`))) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_DI_PLANE',
+        message: 'Generated BPMN plane does not reference a supported BPMN owner.',
+        elementId: owner?.id ?? plane.id ?? diagram.id,
+      });
+    }
+    const seen = new Set<string>();
+    for (const entry of plane.planeElement ?? []) {
+      const id = entry.bpmnElement?.id;
+      if (!id) continue;
+      const key = `${entry.$type}:${id}`;
+      if (seen.has(key)) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'DUPLICATE_DI_ELEMENT',
+          message: `Generated plane ${plane.id ?? owner?.id} contains duplicate DI entries for ${id}.`,
+          elementId: id,
+        });
+      }
+      seen.add(key);
+    }
+  }
   if (diagnostics.length) throw new BpmnLayoutError('Generated BPMN DI failed validation.', diagnostics);
 }

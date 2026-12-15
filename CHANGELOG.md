@@ -5,6 +5,64 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-14
+
+First stable release of `bpmn-di-gen`, establishing a documented Node.js API,
+CLI, and diagram-preservation contract.
+
+### Added
+
+- Published the [1.0 compatibility contract](docs/compatibility.md) covering the
+  Node.js API, CLI flags and exit codes, JSON reports, diagnostics, and input
+  limits.
+- Added support for BPMN `Transaction` and `AdHocSubProcess` subprocesses.
+- Added a warning (`UNREFERENCED_PROCESS`) when a collaboration file includes
+  extra processes that no pool references, instead of silently skipping them.
+- Verified the compatibility corpus against both `bpmn-js` and `bpmn-python`,
+  and added clean npm tarball install checks covering the API, CLI, and
+  TypeScript types.
+
+### Changed
+
+- **Node.js 22 or later is now required** (dropped end-of-life Node.js 20).
+- Sped up layout on large diagrams (500 tasks) by ~39× (from ~12s down to ~0.3s)
+  while keeping output deterministic.
+
+### Fixed
+
+- Preserved emoji and other supplementary Unicode character references (such as
+  `&#x1F600;`) as well as numeric XML booleans (`"1"` / `"0"`) without corrupting
+  process semantics.
+- Fixed nested subprocesses growing exponentially wide, placed boundary-event
+  exception branches downstream of their host activity, placed attached text
+  annotations near their host instead of at the far right edge, kept subprocess
+  annotations inside their container, stopped fresh data elements from
+  overlapping each other, and gave empty groups valid bounds.
+- Made layout tie-breaking independent of system locale so the same input
+  produces the same output on every machine.
+- Improved `complete` and `repair` mode: generated chains preserve flow order
+  when fitting inside narrower saved lanes or containers, saved shape bounds and
+  expanded state merge cleanly across views, unusable coordinates are
+  regenerated safely, and standalone processes alongside an empty collaboration
+  are laid out properly.
+- Hardened input and CLI validation so malformed XML, `<!DOCTYPE>` declarations,
+  excessively deep XML nesting, invalid UTF-8 files, missing or duplicate IDs,
+  broken participant `processRef` links, empty `--pins` values, and invalid
+  JavaScript options fail cleanly instead of dropping content or writing broken
+  DI.
+
+### Migration from 0.4
+
+- Upgrade to **Node.js 22+**.
+- Existing valid API calls, CLI commands, and JSON report parsing continue to
+  work unchanged.
+- Omit unused options (or pass `undefined`) instead of empty strings or `null`.
+- Inputs with malformed XML, `<!DOCTYPE>`, invalid UTF-8 (CLI), missing or
+  duplicate IDs, unresolved participant `processRef` links, or multiple pools
+  sharing one process are now rejected up front.
+- Expect minor coordinate changes when upgrading from 0.4 (especially around
+  nested subprocesses and artifacts).
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

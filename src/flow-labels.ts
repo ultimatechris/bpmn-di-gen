@@ -56,7 +56,7 @@ function collectGraph(scene: LabelScene, graph: ProcessGraph, container = graph.
     if (node.subGraph) collectGraph(scene, node.subGraph, node.bounds);
     else if (node.bounds) {
       scene.obstacles.push(node.bounds);
-      if (node.type.endsWith('Gateway') || node.type.endsWith('Event')) {
+      if (node.element.$instanceOf?.('bpmn:Gateway') || node.element.$instanceOf?.('bpmn:Event')) {
         addShapeCaption(scene, node.bounds, node.element.name);
       }
     }

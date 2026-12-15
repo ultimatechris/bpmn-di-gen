@@ -1,43 +1,16 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
 import BpmnModdle from 'bpmn-moddle';
+import { describe, expect, it } from 'vitest';
 import { overlaps } from '../src/geometry.js';
 import { layoutBpmn, type DiPolicy } from '../src/index.js';
 import type { Bounds, Point } from '../src/types.js';
-
-const directions = ['left-to-right', 'top-to-bottom'] as const;
-
-async function parse(xml: string): Promise<any> {
-  return (await new BpmnModdle().fromXML(xml)).rootElement;
-}
-
-function shapeMap(definitions: any): Map<string, any> {
-  return new Map(
-    (definitions.diagrams[0].plane.planeElement ?? [])
-      .filter((e: any) => e.$type === 'bpmndi:BPMNShape')
-      .map((e: any) => [e.bpmnElement.id, e]),
-  );
-}
-
-function edgeMap(definitions: any): Map<string, any> {
-  return new Map(
-    (definitions.diagrams[0].plane.planeElement ?? [])
-      .filter((e: any) => e.$type === 'bpmndi:BPMNEdge')
-      .map((e: any) => [e.bpmnElement.id, e]),
-  );
-}
+import { directions, edgeMap, inside, parse, shapeMap } from './helpers.js';
 
 function expectEdgeTouchesSource(edge: any, shape: any): void {
   expect(edge.waypoint[0]).toMatchObject({
     x: shape.bounds.x + shape.bounds.width,
     y: shape.bounds.y + shape.bounds.height / 2,
   });
-}
-
-function inside(inner: any, outer: any): boolean {
-  return inner.x >= outer.x && inner.y >= outer.y
-    && inner.x + inner.width <= outer.x + outer.width
-    && inner.y + inner.height <= outer.y + outer.height;
 }
 
 function onBorder({ x, y }: Point, bounds: Bounds): boolean {
@@ -427,5 +400,41 @@ describe('pins', () => {
 
     expect(shapes.get('Pinned_Sub').bounds).toMatchObject({ x: 900, y: 700 });
     expect(inside(shapes.get('Generated_Child').bounds, shapes.get('Pinned_Sub').bounds)).toBe(true);
+  });
+
+  it('preserves rank order when fitting generated tasks into a narrower saved lane', async () => {
+    const partial = await readFile(new URL('../docs/examples/order-approval-partial.bpmn', import.meta.url), 'utf8');
+    const result = await layoutBpmn(partial, { diPolicy: 'repair' });
+    expect(result.diagnostics).toEqual([]);
+    const shapes = shapeMap(await parse(result.xml));
+    const lane = shapes.get('Lane_Requester').bounds;
+    const read = shapes.get('ReadComments').bounds;
+    const revise = shapes.get('ReviseOrder').bounds;
+    expect(inside(read, lane)).toBe(true);
+    expect(inside(revise, lane)).toBe(true);
+    expect(read.x + read.width).toBeLessThan(revise.x);
+
+    // Generalized compression: 3 generated tasks in a 380px-wide saved lane still preserve rank order.
+    const tightXml = `<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+        xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" targetNamespace="urn:tight-lane">
+      <bpmn:process id="P">
+        <bpmn:laneSet id="LS"><bpmn:lane id="L"><bpmn:flowNodeRef>A</bpmn:flowNodeRef><bpmn:flowNodeRef>B</bpmn:flowNodeRef><bpmn:flowNodeRef>C</bpmn:flowNodeRef></bpmn:lane></bpmn:laneSet>
+        <bpmn:task id="A" /><bpmn:task id="B" /><bpmn:task id="C" />
+        <bpmn:sequenceFlow id="F1" sourceRef="A" targetRef="B" />
+        <bpmn:sequenceFlow id="F2" sourceRef="B" targetRef="C" />
+      </bpmn:process>
+      <bpmndi:BPMNDiagram id="D"><bpmndi:BPMNPlane id="Pl" bpmnElement="P">
+        <bpmndi:BPMNShape id="L_di" bpmnElement="L" isHorizontal="true"><dc:Bounds x="50" y="50" width="380" height="140" /></bpmndi:BPMNShape>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </bpmn:definitions>`;
+    const tightShapes = shapeMap(await parse((await layoutBpmn(tightXml, { diPolicy: 'complete' })).xml));
+    const laneBounds = tightShapes.get('L').bounds;
+    const a = tightShapes.get('A').bounds;
+    const b = tightShapes.get('B').bounds;
+    const c = tightShapes.get('C').bounds;
+    expect(inside(a, laneBounds) && inside(b, laneBounds) && inside(c, laneBounds)).toBe(true);
+    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    expect(b.x + b.width).toBeLessThanOrEqual(c.x);
   });
 });

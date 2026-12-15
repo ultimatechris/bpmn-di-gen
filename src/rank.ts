@@ -1,3 +1,4 @@
+import { compareIds } from './compare-ids.js';
 import type { LayoutEdge, LayoutNode } from './model.js';
 
 interface Component {
@@ -49,7 +50,7 @@ export function assignRanks(nodes: LayoutNode[], edges: LayoutEdge[]): void {
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const adjacency = new Map(nodes.map((node) => [node.id, [] as string[]]));
   for (const edge of edges) adjacency.get(edge.sourceId)?.push(edge.targetId);
-  for (const targets of adjacency.values()) targets.sort((a, b) => a.localeCompare(b));
+  for (const targets of adjacency.values()) targets.sort((a, b) => compareIds(a, b));
 
   let index = 0;
   const indices = new Map<string, number>();
@@ -67,7 +68,7 @@ export function assignRanks(nodes: LayoutNode[], edges: LayoutEdge[]): void {
     return { id, nextTarget: 0, parentId };
   };
 
-  for (const node of [...nodes].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))) {
+  for (const node of [...nodes].sort((a, b) => a.order - b.order || compareIds(a.id, b.id))) {
     if (indices.has(node.id)) continue;
     const visitStack: VisitFrame[] = [startVisit(node.id)];
     while (visitStack.length) {
@@ -95,7 +96,7 @@ export function assignRanks(nodes: LayoutNode[], edges: LayoutEdge[]): void {
           onStack.delete(current);
           ids.push(current);
         } while (current !== frame.id);
-        ids.sort((a, b) => nodeById.get(a)!.order - nodeById.get(b)!.order || a.localeCompare(b));
+        ids.sort((a, b) => nodeById.get(a)!.order - nodeById.get(b)!.order || compareIds(a, b));
         components.push({
           ids,
           minimumOrder: ids.reduce(

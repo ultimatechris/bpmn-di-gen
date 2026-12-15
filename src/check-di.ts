@@ -2,7 +2,7 @@ import { analyzeDefinitions } from './analyze.js';
 import { BpmnLayoutError } from './errors.js';
 import { validBounds } from './geometry.js';
 import type { LayoutModel, ProcessGraph } from './model.js';
-import { parseDefinitions } from './parse.js';
+import { isDiagramParseWarning, parseDefinitions } from './parse.js';
 import type { Diagnostic } from './types.js';
 import { diGeometryDiagnostics } from './validate.js';
 
@@ -19,7 +19,6 @@ interface PlaneRequirements {
   coverage: Coverage;
 }
 const diType = { shape: 'bpmndi:BPMNShape', edge: 'bpmndi:BPMNEdge' } as const;
-const diagramTagInParseWarning = /^unparsable content <(?:[^:/<>\s]+:)?BPMN(?:Diagram|Plane|Shape|Edge|Label(?:Style)?)[\s/>]/;
 
 function collectCoverage(graph: ProcessGraph, coverage: Coverage, collapsed: ReadonlySet<string>): void {
   const endpoints = new Set([
@@ -58,11 +57,7 @@ function expectedPlanes(model: LayoutModel): Map<string, PlaneRequirements> {
   }
   const planes = new Map<string, PlaneRequirements>();
   for (const [id, scope] of scopes) {
-    const coverage = planeCoverage(scope);
-    if (!id || [...coverage.keys()].some((elementId) => !elementId)) {
-      throw new BpmnLayoutError('Layoutable BPMN elements and diagram owners must have IDs.');
-    }
-    planes.set(id, { scope, coverage });
+    planes.set(id, { scope, coverage: planeCoverage(scope) });
   }
   return planes;
 }
@@ -145,6 +140,10 @@ function diagramCoverageDiagnostics(definitions: any, expected: Map<string, Plan
   return diagnostics;
 }
 
+export function validateDiagramCoverage(definitions: any, model: LayoutModel): Diagnostic[] {
+  return diagramCoverageDiagnostics(definitions, expectedPlanes(model));
+}
+
 export async function checkDi(xml: string): Promise<CheckResult> {
   let parsed: Awaited<ReturnType<typeof parseDefinitions>>;
   let model: LayoutModel;
@@ -167,16 +166,16 @@ export async function checkDi(xml: string): Promise<CheckResult> {
     const type = warning.element?.$type;
     const duplicateId = /^duplicate ID <(.+)>$/.exec(warning.error?.message ?? '')?.[1];
     // The XML reader reports the tag that was rejected, without a typed element.
-    if (duplicateId && diagramTagInParseWarning.test(warning.message)) {
+    if (duplicateId && isDiagramParseWarning(warning)) {
       diagramWarnings.push({
         severity: 'error', code: 'DUPLICATE_DI_ID', message: warning.message, elementId: duplicateId,
       });
-    } else if (type?.startsWith('bpmndi:') || type?.startsWith('di:') || type?.startsWith('dc:')) {
+    } else if (isDiagramParseWarning(warning)) {
       diagramWarnings.push({
         severity: 'error', code: 'INVALID_DI_REFERENCE', message: warning.message, elementId: warning.element?.id,
       });
     } else {
-      const invalid = duplicateId !== undefined || (type?.startsWith('bpmn:') && warning.property);
+      const invalid = type?.startsWith('bpmn:') && warning.property;
       diagnostics.push({
         severity: invalid ? 'error' : 'warning', code: invalid ? 'INVALID_BPMN' : 'BPMN_PARSE_WARNING',
         message: warning.message, elementId: warning.element?.id,

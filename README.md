@@ -45,7 +45,8 @@ node dist/cli.js docs/examples/order-approval-partial.bpmn \
 npm install bpmn-di-gen
 ```
 
-Node.js 20 or later. The only runtime dependency is `bpmn-moddle`.
+Node.js 22 or later. See the [1.0 compatibility contract](docs/compatibility.md)
+for the public API, CLI, and upgrade guidance.
 
 ## Examples
 
@@ -196,36 +197,55 @@ Structured diagnostics are attached when available.
 
 ## Development
 
-Use an up-to-date Node.js 20, 22, or 24 for development. From a fresh clone,
-install the locked dependencies and Firefox, then run the same test suite as CI.
+Use Node.js 22 or later for development. From a fresh clone, install the locked
+dependencies and Firefox, then run the same tests and package check as CI.
 
 ```sh
 npm ci
 npm run setup:test-browser
 npm run build
 npm run test:ci
+npm run test:package
 ```
 
-Local `npm test` also compares screenshots against `test/visual/`. Browser font
-rendering varies by machine, so CI and the publish workflow skip the pixel-exact
-comparison. Regenerate the baselines after an intentional layout change.
+The independent import check uses Python 3.11 in CI. In an activated Python
+virtual environment, install the pinned importer and run the corpus after the
+build.
+
+```sh
+python3 -m pip install -r test/interoperability/requirements.txt
+npm run test:interop:python
+```
+
+Local `npm test` compares screenshots against `test/visual/`. Regenerate the
+baselines after an intentional layout change. CI runs the browser import
+tests, which work across platforms with different font rendering.
 
 ```sh
 npm run test:visual:update
 ```
 
+## Reporting layout bugs
+
+Open an issue with your `bpmn-di-gen` and Node.js versions, the CLI command or
+API options, and a small shareable `.bpmn` file that reproduces the problem.
+Describe the expected layout and include a screenshot or the relevant JSON
+diagnostics if available. [Open a GitHub issue](https://github.com/ultimatechris/bpmn-di-gen/issues/new)
+
 ## Releasing
 
-Publishing a version tag runs the release checks and publishes to npm from GitHub
-Actions. The tag must exactly match the version in `package.json`:
+Merge the reviewed version bump and dated changelog before tagging the release.
+Create an annotated tag on the merged commit that matches `package.json`. The
+tag triggers release checks and npm publishing through GitHub Actions.
 
 ```sh
-npm version patch       # or minor / major
-git push origin master --follow-tags
+git fetch origin master
+git tag -a v1.0.0 origin/master -m 'Release bpmn-di-gen 1.0.0'
+git push origin refs/tags/v1.0.0
 ```
 
-Releases use npm Trusted Publishing with GitHub OIDC; no npm token is stored in
-the repository or its Actions secrets.
+The workflow uses npm Trusted Publishing with GitHub OIDC. After it succeeds,
+install the published version in a fresh directory to verify the release.
 
 ## Security
 

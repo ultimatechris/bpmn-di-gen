@@ -1,11 +1,12 @@
 import BpmnModdle from 'bpmn-moddle';
 import { analyzeDefinitions } from './analyze.js';
+import { validateDiagramCoverage } from './check-di.js';
 import { writeDiagramInterchange } from './di.js';
 import { BpmnLayoutError } from './errors.js';
 import { placeFlowLabels } from './flow-labels.js';
 import { applyDiPolicy, layoutModel } from './layout.js';
-import type { ProcessGraph } from './model.js';
-import { parseDefinitions } from './parse.js';
+import type { LayoutModel, ProcessGraph } from './model.js';
+import { parseDefinitions, validateStrictXml } from './parse.js';
 import { readExistingDi, type ExistingDiElement } from './read-di.js';
 import type { LayoutMetrics, LayoutOptions, LayoutResult } from './types.js';
 import { validateGeneratedDefinitions } from './validate.js';
@@ -21,7 +22,7 @@ export type {
 } from './types.js';
 export { BpmnLayoutError } from './errors.js';
 
-function metrics(model: ReturnType<typeof analyzeDefinitions>): LayoutMetrics {
+function metrics(model: LayoutModel): LayoutMetrics {
   const graphs: ProcessGraph[] = [];
   const collectGraphs = (graph: ProcessGraph): void => {
     graphs.push(graph);
@@ -87,21 +88,36 @@ function metrics(model: ReturnType<typeof analyzeDefinitions>): LayoutMetrics {
   };
 }
 
-function validateOptions(options: LayoutOptions): void {
-  if (options.diPolicy && !['replace', 'complete', 'repair'].includes(options.diPolicy)) {
-    throw new BpmnLayoutError(`Unsupported DI policy: ${options.diPolicy}`);
+function normalizeOptions(options: LayoutOptions): Required<Pick<LayoutOptions, 'diPolicy' | 'direction' | 'spacing'>> & { pins: string[] } {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new BpmnLayoutError('Layout options must be an object.');
   }
-  if (options.direction && !['left-to-right', 'top-to-bottom'].includes(options.direction)) {
-    throw new BpmnLayoutError(`Unsupported layout direction: ${options.direction}`);
+  const { diPolicy, direction, spacing, pins } = options;
+  if (diPolicy !== undefined && !['replace', 'complete', 'repair'].includes(diPolicy)) {
+    throw new BpmnLayoutError('Unsupported DI policy. Use replace, complete, or repair.');
   }
-  if (options.spacing && !['compact', 'normal', 'spacious'].includes(options.spacing)) {
-    throw new BpmnLayoutError(`Unsupported spacing: ${options.spacing}`);
+  if (direction !== undefined && !['left-to-right', 'top-to-bottom'].includes(direction)) {
+    throw new BpmnLayoutError('Unsupported layout direction. Use left-to-right or top-to-bottom.');
   }
-  if (options.pins !== undefined
-    && (!Array.isArray(options.pins)
-      || options.pins.some((id) => typeof id !== 'string' || !id.trim()))) {
-    throw new BpmnLayoutError('The pins option must be an array of non-empty element IDs.');
+  if (spacing !== undefined && !['compact', 'normal', 'spacious'].includes(spacing)) {
+    throw new BpmnLayoutError('Unsupported spacing. Use compact, normal, or spacious.');
   }
+  const normalizedPins: string[] = [];
+  if (pins !== undefined) {
+    const message = 'The pins option must be an array of non-empty element IDs.';
+    if (!Array.isArray(pins)) throw new BpmnLayoutError(message);
+    for (let index = 0; index < pins.length; index += 1) {
+      const id = pins[index];
+      if (!(index in pins) || typeof id !== 'string' || !id.trim()) throw new BpmnLayoutError(message);
+      normalizedPins.push(id);
+    }
+  }
+  return {
+    diPolicy: diPolicy ?? 'replace',
+    direction: direction ?? 'left-to-right',
+    spacing: spacing ?? 'normal',
+    pins: normalizedPins,
+  };
 }
 
 /**
@@ -113,12 +129,12 @@ function validateOptions(options: LayoutOptions): void {
  * @throws {BpmnLayoutError} If the input, options, or generated BPMN document is invalid.
  */
 export async function layoutBpmn(xml: string, options: LayoutOptions = {}): Promise<LayoutResult> {
-  validateOptions(options);
+  const resolved = normalizeOptions(options);
   const moddle = new BpmnModdle();
   const { definitions, warnings } = await parseDefinitions(xml, moddle);
 
-  const policy = options.diPolicy ?? 'replace';
-  const pins = new Set(options.pins);
+  const policy = resolved.diPolicy;
+  const pins = new Set(resolved.pins);
   const existingDi = (policy !== 'replace' || pins.size > 0)
     ? readExistingDi(definitions)
     : new Map<string, ExistingDiElement>();
@@ -132,18 +148,30 @@ export async function layoutBpmn(xml: string, options: LayoutOptions = {}): Prom
     model.diagnostics.push({
       severity: 'warning',
       code: 'BPMN_PARSE_WARNING',
-      message: warning.message ?? String(warning),
+      message: warning.message,
+      ...(warning.element?.id ? { elementId: warning.element.id } : {}),
     });
   }
-  layoutModel(model, options, existingDi.size > 0);
-  applyDiPolicy(model, existingDi, options);
+  layoutModel(model, resolved, existingDi.size > 0);
+  applyDiPolicy(model, existingDi, resolved);
   placeFlowLabels(model);
   const resultMetrics = metrics(model);
-  writeDiagramInterchange(moddle, model, options);
-  const { xml: outputXml } = await moddle.toXML(definitions, { format: true, preamble: true });
+  writeDiagramInterchange(moddle, model, resolved);
 
+  let outputXml: string;
+  try {
+    ({ xml: outputXml } = await moddle.toXML(definitions, { format: true, preamble: true }));
+  } catch (error) {
+    throw new BpmnLayoutError(`Unable to serialize BPMN XML: ${(error as Error).message}`, [], { cause: error });
+  }
+
+  validateStrictXml(outputXml);
   const verificationModdle = new BpmnModdle();
   const reparsed = await verificationModdle.fromXML(outputXml);
   validateGeneratedDefinitions(reparsed.rootElement);
+  const coverageDiagnostics = validateDiagramCoverage(reparsed.rootElement, model);
+  if (coverageDiagnostics.length) {
+    throw new BpmnLayoutError('Generated BPMN DI failed coverage validation.', coverageDiagnostics);
+  }
   return { xml: outputXml, diagnostics: model.diagnostics, metrics: resultMetrics };
 }

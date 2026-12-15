@@ -88,3 +88,22 @@ The automated gate currently requires:
 
 Later phases should add crossing counts, obstacle-intersection metrics, label
 collisions, and a larger human-rated corpus.
+
+## 1.0 compatibility corpus
+
+CI checks all 11 fixtures and the purchase-order README example in both layout
+directions. The corpus includes loops, lane hierarchies, multiple pools and
+message flows, expanded subprocesses, boundary events, artifacts, and partial
+DI. The partial DI fixture is tested with both `complete` and `repair`.
+
+- The structural checks verify required diagram entries, semantic round-trips,
+  and deterministic output. [Layout tests](../test/layout.test.ts)
+- The `bpmn-js` browser suite imports the layouts without warnings and checks
+  rendered element IDs and selected flow labels and positions.
+  [Browser import tests](../test/interoperability.test.ts)
+- The independent `bpmn-python` check imports the generated BPMN and compares
+  the plane owner, imported bounds, flow endpoints, and waypoints. Its graph
+  stores one route per unordered endpoint pair. Artifact rendering is covered
+  by the browser suite. [Independent import check](../scripts/test-independent-import.mjs)
+
+Reproduce the checks with the commands in [Development](../README.md#development).

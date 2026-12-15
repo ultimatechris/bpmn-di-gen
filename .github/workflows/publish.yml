@@ -17,6 +17,12 @@ jobs:
     name: Verify ${{ github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tarball: ${{ steps.meta.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      dist_tag: ${{ steps.meta.outputs.dist_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
 
     steps:
       - name: Check out release tag
@@ -25,43 +31,121 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
 
-      - name: Verify tag matches package version
-        run: >-
-          node -e "const expected = 'v' + require('./package.json').version;
-          if (process.env.GITHUB_REF_NAME !== expected) {
-            throw new Error('Release tag must be ' + expected + ', got ' + process.env.GITHUB_REF_NAME);
-          }"
+      - name: Verify release tag, version, and changelog
+        id: meta
+        run: node scripts/verify-release.mjs
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --no-audit --no-fund
 
-      - name: Install Firefox
-        run: npx playwright install --with-deps firefox
+      - name: Type-check source and tests
+        run: npm run typecheck
+
+      - name: Type-check and build web tool
+        run: npm run typecheck:web && npm run web:build
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --package-lock-only
 
       - name: Build package
         run: npm run build
 
-      - name: Run release test suite
-        run: npm run test:ci
+      # The bpmn-js Firefox suite runs in parallel in `browser-interop`; together
+      # they cover exactly `npm run test:ci`, and `publish` waits for both.
+      - name: Run release test suite (without browser)
+        run: npm run test:node
 
       - name: Pack verified package
-        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+        id: pack
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          tarball_path="$RUNNER_TEMP/$TARBALL"
+          test -f "$tarball_path"
+          sha256=$(sha256sum "$tarball_path" | awk '{print $1}')
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the exact release tarball in a clean install
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: npm run test:package -- "$RUNNER_TEMP/$TARBALL"
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-release
-          path: ${{ runner.temp }}/bpmn-di-gen-*.tgz
+          path: ${{ runner.temp }}/${{ steps.meta.outputs.tarball }}
           if-no-files-found: error
+          retention-days: 7
+
+  browser-interop:
+    name: bpmn-js import (Firefox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Firefox
+        run: npx playwright install --with-deps firefox
+
+      - name: Import layouts with bpmn-js in Firefox
+        run: npm run test:browser
+
+  independent-import:
+    name: Independent BPMN import
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          python -m pip install -r test/interoperability/requirements.txt
+
+      - name: Build package
+        run: npm run build
+
+      - name: Import the compatibility corpus with bpmn-python
+        run: npm run test:interop:python
 
   publish:
     name: Publish ${{ github.ref_name }}
-    needs: verify
+    needs: [verify, browser-interop, independent-import]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -69,7 +153,7 @@ jobs:
 
     steps:
       - name: Set up Node.js and npm registry
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -81,5 +165,101 @@ jobs:
           name: npm-release
           path: ${{ runner.temp }}/npm-release
 
+      - name: Verify tarball checksum
+        env:
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+          EXPECTED_SHA256: ${{ needs.verify.outputs.sha256 }}
+        run: printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/npm-release/$TARBALL" | sha256sum -c -
+
       - name: Publish package
-        run: npm publish "$RUNNER_TEMP/npm-release/bpmn-di-gen-${GITHUB_REF_NAME#v}.tgz" --ignore-scripts
+        env:
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+        run: >-
+          npm publish "$RUNNER_TEMP/npm-release/$TARBALL"
+          --ignore-scripts
+          --provenance
+          --tag "$DIST_TAG"
+
+  github-release:
+    name: GitHub Release ${{ github.ref_name }}
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Extract changelog notes
+        run: node scripts/verify-release.mjs --notes-out "$RUNNER_TEMP/release-notes.md"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG already exists."
+            exit 0
+          fi
+          args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${args[@]}"
+
+  deploy-pages:
+    name: Deploy web tool (${{ github.ref_name }})
+    needs: [verify, publish]
+    if: needs.verify.outputs.is_prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build web tool
+        run: npm run web:build
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: web-dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -11,6 +11,10 @@ and other automated tools often contain no visual coordinates. `bpmn-di-gen`
 computes BPMN Diagram Interchange (DI) layout and returns the document with its
 semantic BPMN content preserved.
 
+**[Try it in the browser →](https://ultimatechris.github.io/bpmn-di-gen/)** — paste
+or upload a `.bpmn` file, adjust layout options, and download the result.
+Everything runs locally in your browser.
+
 ## Before and after
 
 A purchase order can be approved or sent back to the requester for changes.
@@ -20,13 +24,10 @@ the missing rework loop across both lanes.
 
 ![Purchase order approval before and after repair. The repaired diagram has a straight approval path and a Changes needed branch that loops back from Revise purchase order to Review purchase order.](docs/images/order-approval-before-and-after.png)
 
-Run the [purchase order example](docs/examples/order-approval-partial.bpmn)
-from a checkout of this repository.
+Try it with the [purchase order example](docs/examples/order-approval-partial.bpmn):
 
 ```sh
-npm ci
-npm run build
-node dist/cli.js docs/examples/order-approval-partial.bpmn \
+npx bpmn-di-gen order-approval-partial.bpmn \
   --di-policy repair --spacing compact --output order-approval.bpmn
 ```
 
@@ -174,9 +175,6 @@ Semantic elements are preserved even when they are outside the layout subset.
 Recognized unsupported process elements are also reported in `diagnostics`. See
 [docs/support-matrix.md](docs/support-matrix.md) for the full coverage table.
 
-The [roadmap to 1.0](https://github.com/ultimatechris/bpmn-di-gen/blob/master/docs/roadmap.md)
-describes planned releases and their acceptance criteria.
-
 ## Return value
 
 `layoutBpmn` resolves to:
@@ -195,36 +193,6 @@ lane or expanded subprocess nesting, and 8,388,608 UTF-16 code units of XML.
 See the [benchmarks](docs/benchmarks.md) for what counts toward each limit.
 Structured diagnostics are attached when available.
 
-## Development
-
-Use Node.js 22 or later for development. From a fresh clone, install the locked
-dependencies and Firefox, then run the same tests and package check as CI.
-
-```sh
-npm ci
-npm run setup:test-browser
-npm run build
-npm run test:ci
-npm run test:package
-```
-
-The independent import check uses Python 3.11 in CI. In an activated Python
-virtual environment, install the pinned importer and run the corpus after the
-build.
-
-```sh
-python3 -m pip install -r test/interoperability/requirements.txt
-npm run test:interop:python
-```
-
-Local `npm test` compares screenshots against `test/visual/`. Regenerate the
-baselines after an intentional layout change. CI runs the browser import
-tests, which work across platforms with different font rendering.
-
-```sh
-npm run test:visual:update
-```
-
 ## Reporting layout bugs
 
 Open an issue with your `bpmn-di-gen` and Node.js versions, the CLI command or
@@ -232,25 +200,11 @@ API options, and a small shareable `.bpmn` file that reproduces the problem.
 Describe the expected layout and include a screenshot or the relevant JSON
 diagnostics if available. [Open a GitHub issue](https://github.com/ultimatechris/bpmn-di-gen/issues/new)
 
-## Releasing
-
-Merge the reviewed version bump and dated changelog before tagging the release.
-Create an annotated tag on the merged commit that matches `package.json`. The
-tag triggers release checks and npm publishing through GitHub Actions.
-
-```sh
-git fetch origin master
-git tag -a v1.0.0 origin/master -m 'Release bpmn-di-gen 1.0.0'
-git push origin refs/tags/v1.0.0
-```
-
-The workflow uses npm Trusted Publishing with GitHub OIDC. After it succeeds,
-install the published version in a fresh directory to verify the release.
-
 ## Security
 
 See the [security policy](https://github.com/ultimatechris/bpmn-di-gen/security/policy)
-for private vulnerability reporting.
+for private vulnerability reporting. Published releases are built and signed via
+GitHub Actions using npm Trusted Publishing (OIDC).
 
 ## License
 

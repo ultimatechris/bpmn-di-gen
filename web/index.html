@@ -36,12 +36,9 @@
         <p class="subtitle">Upload, drop, or paste BPMN 2.0 XML to generate Diagram Interchange (DI) coordinates in your browser. Files stay on your machine.</p>
       </div>
       <div class="source-actions">
-        <label class="field-inline" for="example-select">
-          <span class="field-label">Example</span>
-          <select id="example-select" aria-label="Load example BPMN diagram"></select>
-        </label>
         <input id="file-input" type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden>
         <button type="button" class="btn primary" id="upload-btn">Upload .bpmn</button>
+        <select id="example-select" class="example-select" aria-label="Load example BPMN diagram"></select>
       </div>
     </section>
 
@@ -75,7 +72,7 @@
       <div class="control-group pins-group">
         <label class="control-label" for="pins-input">Pins</label>
         <div class="pins-wrap">
-          <input id="pins-input" type="text" placeholder="ReviewOrder, CheckTerms" autocomplete="off" spellcheck="false">
+          <input id="pins-input" type="text" placeholder="Element IDs, comma-separated" autocomplete="off" spellcheck="false">
           <button type="button" class="icon-clear" id="pins-clear" hidden aria-label="Clear pinned IDs" title="Clear pinned IDs">×</button>
         </div>
       </div>
@@ -89,22 +86,40 @@
               <button type="button" role="tab" aria-selected="true" id="view-after">After</button>
               <button type="button" role="tab" aria-selected="false" id="view-before">Before</button>
             </div>
-            <span class="status-badge" id="check-badge" data-status="idle">Checking…</span>
+            <span class="status-badge" id="check-badge" data-status="idle">Ready</span>
           </div>
 
           <div class="panel-header-right">
             <div class="zoom-controls" aria-label="Canvas zoom">
-              <button type="button" class="btn-icon" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
-              <button type="button" class="btn-icon fit-btn" id="zoom-fit" title="Fit diagram to view">Fit</button>
-              <button type="button" class="btn-icon" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+              <button type="button" class="btn-icon" id="zoom-out" title="Zoom out" aria-label="Zoom out" disabled>−</button>
+              <button type="button" class="btn-icon fit-btn" id="zoom-fit" title="Fit diagram to view" disabled>Fit</button>
+              <button type="button" class="btn-icon" id="zoom-in" title="Zoom in" aria-label="Zoom in" disabled>+</button>
             </div>
-            <button type="button" class="btn secondary small" id="download-svg">SVG</button>
-            <button type="button" class="btn primary small" id="download-bpmn">Download .bpmn</button>
+            <button type="button" class="btn secondary small" id="download-svg" disabled>SVG</button>
+            <button type="button" class="btn primary small" id="download-bpmn" disabled>Download .bpmn</button>
           </div>
         </div>
 
         <div class="canvas-stage">
           <div id="diagram-canvas" class="diagram-canvas" aria-label="Interactive BPMN diagram"></div>
+
+          <div id="canvas-dropzone" class="canvas-dropzone">
+            <div class="dropzone-card">
+              <svg class="dropzone-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4" />
+                <path d="m7 9 5-5 5 5" />
+                <path d="M20 16.5v2a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-2" />
+              </svg>
+              <p class="dropzone-title">Drag and drop a BPMN file or upload</p>
+              <p class="dropzone-sub">Drop a <code>.bpmn</code> or <code>.xml</code> file here, or paste XML in the editor. Files stay on your machine.</p>
+              <div class="dropzone-actions">
+                <button type="button" class="btn primary" id="dropzone-upload-btn">Upload .bpmn</button>
+              </div>
+              <p class="dropzone-alt">
+                or <button type="button" class="btn-link dropzone-example-btn" id="dropzone-example-btn">show an example</button>
+              </p>
+            </div>
+          </div>
 
           <div id="canvas-empty" class="canvas-message" hidden>
             <p class="canvas-message-title" id="canvas-empty-title"></p>
@@ -143,16 +158,16 @@
             </button>
           </div>
           <div class="panel-header-right">
-            <button type="button" class="btn secondary small" id="copy-xml">Copy input</button>
+            <button type="button" class="btn secondary small" id="copy-xml" disabled>Copy input</button>
           </div>
         </div>
 
         <div class="tab-body" id="pane-input" role="tabpanel" aria-labelledby="tab-input">
           <div class="editor-meta">
-            <span id="input-filename" class="mono-muted">order-approval-partial.bpmn</span>
+            <span id="input-filename" class="mono-muted">No file loaded</span>
             <div class="editor-meta-right">
               <span id="input-size" class="mono-muted"></span>
-              <button type="button" class="btn-link" id="clear-input">Clear</button>
+              <button type="button" class="btn-link" id="clear-input" hidden>Clear</button>
             </div>
           </div>
           <textarea
@@ -166,7 +181,7 @@
 
         <div class="tab-body" id="pane-output" role="tabpanel" aria-labelledby="tab-output" hidden>
           <div class="editor-meta">
-            <span id="output-filename" class="mono-muted">order-approval-partial-layouted.bpmn</span>
+            <span id="output-filename" class="mono-muted">—</span>
             <span id="output-size" class="mono-muted"></span>
           </div>
           <textarea
@@ -175,6 +190,7 @@
             readonly
             spellcheck="false"
             aria-label="Generated BPMN 2.0 XML"
+            placeholder="Generated BPMN 2.0 XML will appear here."
           ></textarea>
         </div>
 

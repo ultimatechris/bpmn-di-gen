@@ -77,6 +77,9 @@ const els = {
   downloadSvg: byId<HTMLButtonElement>('download-svg'),
   downloadBpmn: byId<HTMLButtonElement>('download-bpmn'),
   canvasContainer: byId<HTMLDivElement>('diagram-canvas'),
+  canvasDropzone: byId<HTMLDivElement>('canvas-dropzone'),
+  dropzoneUploadBtn: byId<HTMLButtonElement>('dropzone-upload-btn'),
+  dropzoneExampleBtn: byId<HTMLButtonElement>('dropzone-example-btn'),
   canvasEmpty: byId<HTMLDivElement>('canvas-empty'),
   canvasEmptyTitle: byId<HTMLParagraphElement>('canvas-empty-title'),
   canvasEmptyBody: byId<HTMLParagraphElement>('canvas-empty-body'),
@@ -115,15 +118,13 @@ const els = {
   dropOverlay: byId<HTMLDivElement>('drop-overlay'),
 };
 
-const initialExample = EXAMPLES[0];
-
 const state: AppState = {
-  filename: initialExample.filename,
-  inputXml: initialExample.xml,
+  filename: '',
+  inputXml: '',
   outputXml: '',
   direction: 'left-to-right',
   spacing: 'normal',
-  diPolicy: 'repair',
+  diPolicy: 'replace',
   pins: [],
   viewMode: 'after',
   activeTab: 'input',
@@ -298,6 +299,13 @@ function hideCanvasMessage(): void {
   els.canvasEmpty.hidden = true;
 }
 
+function setCanvasControlsEnabled(enabled: boolean): void {
+  els.zoomOut.disabled = !enabled;
+  els.zoomFit.disabled = !enabled;
+  els.zoomIn.disabled = !enabled;
+  els.downloadSvg.disabled = !enabled;
+}
+
 function fitCanvas(): void {
   const fitted = canvas.zoom('fit-viewport', 'auto');
   if (Number.isFinite(fitted) && fitted > 0) {
@@ -312,14 +320,13 @@ async function renderCurrentView(): Promise<void> {
   if (!state.inputXml.trim()) {
     lastRenderedXml = '';
     viewer.clear();
-    showCanvasMessage(
-      'No XML loaded',
-      'Upload a .bpmn file, drop one anywhere on this page, or paste XML in the editor.',
-      { label: 'Upload .bpmn', onClick: () => els.fileInput.click() },
-    );
-    els.downloadSvg.disabled = true;
+    hideCanvasMessage();
+    els.canvasDropzone.hidden = false;
+    setCanvasControlsEnabled(false);
     return;
   }
+
+  els.canvasDropzone.hidden = true;
 
   if (state.viewMode === 'after' && state.layoutError) {
     lastRenderedXml = '';
@@ -335,7 +342,7 @@ async function renderCurrentView(): Promise<void> {
         },
       },
     );
-    els.downloadSvg.disabled = true;
+    setCanvasControlsEnabled(false);
     return;
   }
 
@@ -354,18 +361,18 @@ async function renderCurrentView(): Promise<void> {
         },
       },
     );
-    els.downloadSvg.disabled = true;
+    setCanvasControlsEnabled(false);
     return;
   }
 
   if (!xml) {
-    els.downloadSvg.disabled = true;
+    setCanvasControlsEnabled(false);
     return;
   }
 
   if (xml === lastRenderedXml && els.canvasEmpty.hidden) {
     applyCanvasMarkers();
-    els.downloadSvg.disabled = false;
+    setCanvasControlsEnabled(true);
     return;
   }
 
@@ -376,7 +383,7 @@ async function renderCurrentView(): Promise<void> {
     hideCanvasMessage();
     fitCanvas();
     applyCanvasMarkers();
-    els.downloadSvg.disabled = false;
+    setCanvasControlsEnabled(true);
   } catch (error) {
     if (token !== renderCounter) return;
     lastRenderedXml = '';
@@ -385,7 +392,7 @@ async function renderCurrentView(): Promise<void> {
       state.viewMode === 'before' ? 'Original diagram could not be rendered' : 'Generated diagram could not be rendered',
       message,
     );
-    els.downloadSvg.disabled = true;
+    setCanvasControlsEnabled(false);
   }
 }
 
@@ -415,10 +422,11 @@ function updateMetricsAndStatus(): void {
   els.mTime.textContent = state.durationMs !== null ? `${state.durationMs} ms` : '—';
 
   els.downloadBpmn.disabled = !state.outputXml || Boolean(state.layoutError);
-  els.inputFilename.textContent = state.filename;
-  els.inputSize.textContent = state.inputXml ? formatBytes(state.inputXml) : '0 B';
-  els.outputFilename.textContent = outputNameFor(state.filename);
-  els.outputSize.textContent = state.outputXml ? formatBytes(state.outputXml) : '—';
+  els.inputFilename.textContent = state.filename || 'No file loaded';
+  els.inputSize.textContent = state.inputXml ? formatBytes(state.inputXml) : '';
+  els.clearInput.hidden = !state.inputXml;
+  els.outputFilename.textContent = state.outputXml ? outputNameFor(state.filename) : '—';
+  els.outputSize.textContent = state.outputXml ? formatBytes(state.outputXml) : '';
   els.xmlOutput.value = state.outputXml;
 }
 
@@ -451,6 +459,12 @@ function updateDiagnosticsPanel(): void {
   els.diagCount.textContent = String(totalCount);
   els.diagCount.hidden = totalCount === 0;
   els.diagCount.classList.toggle('is-error', Boolean(state.layoutError));
+
+  if (!state.inputXml.trim()) {
+    els.diagnosticsList.innerHTML =
+      '<div class="diag-empty">Load a .bpmn file or paste XML to inspect layout and DI diagnostics.</div>';
+    return;
+  }
 
   const layoutTitle = state.layoutError ? 'Layout errors' : 'Layout diagnostics';
   const layoutEmpty = state.layoutError
@@ -598,41 +612,47 @@ function loadDocument(filename: string, xml: string, resetPins = true): void {
 
 function populateExamples(): void {
   els.exampleSelect.innerHTML = '';
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Load example…';
+  els.exampleSelect.appendChild(placeholder);
+
   for (const example of EXAMPLES) {
     const opt = document.createElement('option');
     opt.value = example.id;
     opt.textContent = example.label;
     els.exampleSelect.appendChild(opt);
   }
-  const customOpt = document.createElement('option');
-  customOpt.value = '__custom__';
-  customOpt.textContent = 'Custom input';
-  customOpt.disabled = true;
-  els.exampleSelect.appendChild(customOpt);
-  els.exampleSelect.value = initialExample.id;
+  els.exampleSelect.value = '';
 }
 
-function setCustomSelectState(): void {
-  els.exampleSelect.value = '__custom__';
+function resetExampleSelect(): void {
+  els.exampleSelect.value = '';
+}
+
+function loadExample(example = EXAMPLES[0]): void {
+  els.exampleSelect.value = example.id;
+  loadDocument(example.filename, example.xml, true);
 }
 
 function bindEvents(): void {
   els.exampleSelect.addEventListener('change', () => {
     const selected = EXAMPLES.find((ex) => ex.id === els.exampleSelect.value);
     if (!selected) return;
-    loadDocument(selected.filename, selected.xml, true);
+    loadExample(selected);
   });
 
   els.uploadBtn.addEventListener('click', () => els.fileInput.click());
+  els.dropzoneUploadBtn.addEventListener('click', () => els.fileInput.click());
+  els.dropzoneExampleBtn.addEventListener('click', () => loadExample(EXAMPLES[0]));
 
   els.canvasEmptyAction.addEventListener('click', () => {
     emptyActionHandler?.();
   });
 
   els.clearInput.addEventListener('click', () => {
-    setCustomSelectState();
-    loadDocument('untitled.bpmn', '', true);
-    els.xmlInput.focus();
+    resetExampleSelect();
+    loadDocument('', '', true);
   });
 
   window.addEventListener('keydown', (event) => {
@@ -649,7 +669,7 @@ function bindEvents(): void {
     const file = els.fileInput.files?.[0];
     if (!file) return;
     const xml = await file.text();
-    setCustomSelectState();
+    resetExampleSelect();
     loadDocument(file.name, xml, true);
     els.fileInput.value = '';
   });
@@ -700,16 +720,19 @@ function bindEvents(): void {
 
   // Zoom controls
   els.zoomIn.addEventListener('click', () => {
+    if (!lastRenderedXml) return;
     const current = canvas.zoom();
     canvas.zoom(Math.min(4, Number((current * 1.2).toFixed(2))));
   });
 
   els.zoomOut.addEventListener('click', () => {
+    if (!lastRenderedXml) return;
     const current = canvas.zoom();
     canvas.zoom(Math.max(0.2, Number((current / 1.2).toFixed(2))));
   });
 
   els.zoomFit.addEventListener('click', () => {
+    if (!lastRenderedXml) return;
     fitCanvas();
   });
 
@@ -739,8 +762,15 @@ function bindEvents(): void {
   // XML editing
   els.xmlInput.addEventListener('input', () => {
     state.inputXml = els.xmlInput.value;
-    setCustomSelectState();
-    els.inputSize.textContent = state.inputXml ? formatBytes(state.inputXml) : '0 B';
+    if (!state.inputXml.trim()) {
+      state.filename = '';
+    } else if (!state.filename) {
+      state.filename = 'untitled.bpmn';
+    }
+    resetExampleSelect();
+    els.inputFilename.textContent = state.filename || 'No file loaded';
+    els.inputSize.textContent = state.inputXml ? formatBytes(state.inputXml) : '';
+    els.clearInput.hidden = !state.inputXml;
     schedulePipeline();
   });
 
@@ -835,7 +865,7 @@ function bindEvents(): void {
     const file = event.dataTransfer?.files?.[0];
     if (!file) return;
     const xml = await file.text();
-    setCustomSelectState();
+    resetExampleSelect();
     loadDocument(file.name, xml, true);
   });
 }

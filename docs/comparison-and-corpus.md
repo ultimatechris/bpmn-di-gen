@@ -106,4 +106,4 @@ DI. The partial DI fixture is tested with both `complete` and `repair`.
   stores one route per unordered endpoint pair. Artifact rendering is covered
   by the browser suite. [Independent import check](../scripts/test-independent-import.mjs)
 
-Reproduce the checks with the commands in [Development](../README.md#development).
+Reproduce the checks with the commands in [CONTRIBUTING.md](../CONTRIBUTING.md#development).

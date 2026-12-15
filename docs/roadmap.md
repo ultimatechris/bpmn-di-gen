@@ -71,5 +71,4 @@ Batch related changes and ship urgent fixes when they are ready. From 1.0
 onward, follow [Semantic Versioning](https://semver.org/) for the published
 contract: use patch releases for compatible fixes, minor releases for backward-
 compatible additions, and major releases for breaking contract changes with
-documented migration steps. Follow the
-[tag-based release process](../README.md#releasing).
+documented migration steps.
